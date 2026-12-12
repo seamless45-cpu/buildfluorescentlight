@@ -1,0 +1,561 @@
+export const groups = {
+  fixture: 'Fixtures',
+  tube: 'Tubes',
+  magnetic: 'Magnetic ballasts',
+  electronic: 'Electronic ballasts',
+  glow: 'Glow starters',
+  safety: 'Safety starters',
+  starter: 'Electronic starters',
+  switch: 'Switches',
+  dimmer: 'Dimmers',
+  wire: 'Cables',
+  conduit: 'Conduits',
+  junction: 'Junction boxes',
+  power: 'Power sources',
+  mount: 'Mounting',
+  hardware: 'Fixture parts',
+  structure: 'Structures',
+  furniture: 'Furniture',
+}
+export type Kind = keyof typeof groups
+export type Vec = [number, number, number]
+export type Quat = [number, number, number, number]
+export type Tube = 'T5' | 'T8' | 'T12'
+export interface Spec {
+  sku: string
+  kind: Kind
+  name: string
+  model: string
+  style: string
+  make: string
+  variant: number
+  color?: string
+  tube?: Tube
+  ft?: number
+  watts?: number
+  minW?: number
+  tint?: string
+  phosphor?: string
+  lamps?: number
+  width?: number
+  start?: string
+  dim?: boolean
+  channels?: number
+  size?: Vec
+  internal?: boolean
+  cover?: boolean
+  note?: string
+}
+
+export interface Part {
+  id: string
+  sku: string
+  p: Vec
+  q: Quat
+  parts: Part[]
+  size?: Vec
+  slot?: number
+  age: number
+  fault?: boolean
+  open?: boolean
+  channels: number[]
+  level: number
+  name?: string
+  finish?: string
+}
+
+export const specs: Record<string, Spec> = {}
+function add(
+  sku: string,
+  kind: Kind,
+  name: string,
+  model: string,
+  style: string,
+  variant: number,
+  extra: Partial<Spec> = {},
+) {
+  specs[sku] = { sku, kind, name, model, style, variant, make: 'Lumen', ...extra }
+}
+export const tubeDiam = { T5: 0.0159, T8: 0.0254, T12: 0.0381 }
+export const profiles: Record<Tube, Record<number, [number, number]>> = {
+  T5: { 2: [0.549, 14], 4: [1.149, 28], 5: [1.449, 35] },
+  T8: { 2: [0.59, 18], 4: [1.2, 36], 5: [1.5, 58], 8: [2.37, 70] },
+  T12: { 2: [0.59, 20], 4: [1.2, 40], 5: [1.5, 65], 8: [2.37, 100] },
+}
+export const length = (s: Spec) => profiles[s.tube!][s.ft!][0]
+export const temperatures = [
+  ['Cool white', '4000K', '#ebf4ff', '840'],
+  ['Warm white', '3000K', '#ffcc91', '830'],
+  ['Neutral white', '3500K', '#ffe6be', '835'],
+  ['Daylight', '6500K', '#c1deff', '865'],
+  ['Rose', 'Pink', '#ff72b1', '015'],
+  ['Arctic blue', 'Blue', '#5d89ff', '018'],
+  ['Mint', 'Green', '#55ffa0', '017'],
+]
+for (const type of ['T8', 'T5', 'T12'] as Tube[]) {
+  for (const ft of [4, 2, 5, 8]) {
+    if (!profiles[type][ft]) continue
+    const watts = profiles[type][ft][1]
+    temperatures.forEach(([name, tint, color, code], i) => {
+      const options = i > 3 ? ['Specialty'] : type === 'T5' ? ['Triphosphor'] : ['Triphosphor', 'Halophosphate']
+      options.forEach((phosphor, k) =>
+        add(
+          `${type}-${ft}-${i}-${k}`,
+          'tube',
+          `${type} ${name}`,
+          `F${watts}${type}/${k ? '6' + code.slice(1) : code}`,
+          type,
+          i,
+          {
+            tube: type,
+            ft,
+            watts,
+            tint,
+            color,
+            phosphor,
+            internal: true,
+          },
+        ),
+      )
+    })
+  }
+}
+
+// A profile controls the metalwork, in addition to the lamp pitch and the optical stack.
+const fixtures: [string, string, number, number, Tube, number, boolean?][] = [
+  ['Twin batten', 'twin', 2, 4, 'T8', 0.153],
+  ['Single batten', 'single', 1, 4, 'T8', 0.072],
+  ['Four-lamp channel', 'quad', 4, 4, 'T8', 0.32],
+  ['Slimline batten', 'slim', 1, 4, 'T5', 0.05],
+  ['Industrial striplight', 'strip', 2, 5, 'T8', 0.18],
+  ['Suspended striplight', 'pendant', 2, 4, 'T8', 0.192],
+  ['Exposed reflector', 'reflector', 2, 4, 'T12', 0.28],
+  ['Enclosed diffuser', 'diffuser', 1, 4, 'T8', 0.129, true],
+  ['Wraparound', 'wrap', 2, 4, 'T8', 0.246, true],
+  ['Prismatic diffuser', 'prism', 2, 4, 'T8', 0.23, true],
+  ['Opal diffuser', 'opal', 2, 4, 'T5', 0.172, true],
+  ['Weatherproof', 'weather', 1, 5, 'T8', 0.125, true],
+  ['Vapor-tight', 'vapor', 2, 5, 'T8', 0.166, true],
+  ['Industrial sealed', 'sealed', 2, 4, 'T12', 0.22, true],
+  ['Recessed troffer', 'troffer', 4, 4, 'T8', 0.595, true],
+  ['Surface troffer', 'surface', 2, 4, 'T8', 0.32, true],
+  ['Louvered fixture', 'louver', 2, 4, 'T5', 0.287, true],
+  ['Parabolic louver', 'parabolic', 4, 4, 'T8', 0.605, true],
+  ['Recessed modular', 'modular', 4, 2, 'T5', 0.595, true],
+  ['Suspended office', 'office', 2, 4, 'T5', 0.257, true],
+  ['Industrial high-bay', 'highbay', 4, 5, 'T8', 0.51],
+  ['Factory array', 'factory', 6, 4, 'T5', 0.58],
+  ['Heavy-duty reflector', 'heavy', 2, 5, 'T12', 0.39],
+  ['Long industrial batten', 'long', 2, 8, 'T12', 0.187],
+  ['Warehouse reflector', 'warehouse', 4, 8, 'T8', 0.48],
+  ['Under-cabinet', 'under', 1, 2, 'T5', 0.067, true],
+  ['Decorative sconce', 'sconce', 1, 2, 'T8', 0.164, true],
+  ['Emergency batten', 'emergency', 1, 4, 'T8', 0.109, true],
+  ['Twin industrial channel', 'channel', 2, 5, 'T8', 0.245],
+  ['Surface utility light', 'utility', 1, 2, 'T12', 0.146, true],
+]
+fixtures.forEach(([name, style, lamps, ft, tube, width, cover], i) => {
+  add(style, 'fixture', name, `LX-${100 + i * 3}-${lamps}`, style, i, {
+    lamps,
+    ft,
+    tube,
+    width,
+    cover,
+    internal: true,
+    watts: profiles[tube][ft][1],
+  })
+})
+
+const ballastTypes: [string, string, string, number, number, Tube, boolean?][] = [
+  ['Magnetic choke', 'choke', 'Preheat', 1, 4, 'T8'],
+  ['Copper wound', 'copper', 'Preheat', 1, 4, 'T8'],
+  ['Iron core', 'iron', 'Preheat', 1, 4, 'T12'],
+  ['Compact preheat', 'compact', 'Preheat', 1, 2, 'T8'],
+  ['Rapid-start magnetic', 'rapid', 'Rapid', 2, 4, 'T12'],
+  ['Instant-start magnetic', 'instant', 'Instant', 1, 8, 'T12'],
+  ['High power factor', 'hpf', 'Preheat', 1, 5, 'T8'],
+  ['Single-lamp magnetic', 'one', 'Preheat', 1, 5, 'T12'],
+  ['Twin-lamp magnetic', 'two', 'Preheat', 2, 4, 'T8'],
+  ['Instant-start electronic', 'ei', 'Instant', 1, 4, 'T8'],
+  ['Rapid-start electronic', 'er', 'Rapid', 2, 4, 'T8'],
+  ['Programmed-start', 'ep', 'Programmed', 1, 4, 'T5'],
+  ['Electronic preheat', 'eh', 'Soft preheat', 1, 2, 'T8'],
+  ['Dimmable electronic', 'ed', 'Programmed', 2, 4, 'T8', true],
+  ['Multi-lamp electronic', 'em', 'Instant', 4, 4, 'T8'],
+  ['High frequency', 'ef', 'High frequency', 1, 5, 'T5'],
+  ['Single-lamp dimmable', 'es', 'Rapid', 1, 4, 'T8', true],
+]
+ballastTypes.forEach(([name, style, start, lamps, ft, tube, dim], i) => {
+  const watts = profiles[tube][ft][1],
+    elec = i >= 9
+  add(style, elec ? 'electronic' : 'magnetic', name, `${elec ? 'HF' : 'EC'}${i + 11}-${lamps}${watts}`, style, i, {
+    tube,
+    ft,
+    lamps,
+    watts,
+    start,
+    dim,
+    internal: true,
+    make: ['Lumen', 'Solen', 'Kern'][i % 3],
+  })
+})
+
+// Other compatible lengths and ratings use the same construction series.
+export function rated(base: Spec, tube: Tube, ft: number) {
+  const sku = base.style + ':' + tube + ft
+  const watts = profiles[tube][ft]?.[1]
+  if (!watts || (tube === base.tube && ft === base.ft)) return base
+  if (!specs[sku]) specs[sku] = { ...base, sku, ft, tube, watts, model: base.model + '-' + tube + '-' + watts }
+  return specs[sku]
+}
+export const isBallast = (s: Spec) => s.kind === 'electronic' || s.kind === 'magnetic'
+export const isStarter = (s: Spec) => s.kind === 'glow' || s.kind === 'safety' || s.kind === 'starter'
+export const isInsert = (s: Spec) => isBallast(s) || isStarter(s) || s.kind === 'tube' || s.kind === 'hardware'
+export const isRoute = (s: Spec) => s.kind === 'wire' || (s.kind === 'conduit' && s.style !== 'bend')
+export const isBuilding = (s: Spec) => s.kind === 'structure' || s.kind === 'furniture'
+export const isNode = (s: Spec) => ['power', 'fixture', 'junction', 'switch', 'dimmer'].includes(s.kind)
+export const usesStarter = (s: Spec) => s.kind === 'magnetic' && s.start === 'Preheat'
+
+const starters: [string, Kind, number, number, string, string][] = [
+  ['Glow-bottle starter', 'glow', 4, 65, '#fafaf2', 'GS-10'],
+  ['Cylindrical starter', 'glow', 4, 22, '#e3dcc1', 'ST-2'],
+  ['Replaceable glow', 'glow', 30, 125, '#c5dbe2', 'L-16'],
+  ['Safety starter', 'safety', 18, 65, '#e06137', 'SX-65'],
+  ['Safety cutout XL', 'safety', 35, 125, '#dfbb3b', 'SX-12'],
+  ['Electronic starter', 'starter', 18, 58, '#4889d3', 'ES-58'],
+  ['Universal electronic', 'starter', 4, 125, '#308977', 'UNI-12'],
+]
+starters.forEach(([name, kind, minW, watts, color, model], i) =>
+  add('st' + i, kind, name, model, 'st' + i, i, { watts, minW, color, internal: true, make: i % 2 ? 'Kern' : 'Lumen' }),
+)
+const controls: [string, number][] = [
+  ['Single-gang', 1],
+  ['Double-gang', 2],
+  ['Push buttons', 3],
+  ['Toggle switch', 1],
+  ['Rocker switch', 1],
+  ['Industrial switch', 1],
+  ['Surface switch', 1],
+  ['Recessed switch', 1],
+  ['Fixture switch', 1],
+  ['Multi-group switch', 4],
+  ['Rotary dimmer', 1],
+  ['Slide dimmer', 1],
+  ['Electronic dimmer', 1],
+  ['Brightness controller', 1],
+  ['Fixture dimmer', 1],
+  ['Group dimmer', 3],
+]
+controls.forEach(([name, channels], i) =>
+  add('ctrl' + i, i < 10 ? 'switch' : 'dimmer', name, `K${i + 1}-${channels}`, 'ctrl' + i, i, {
+    channels,
+    internal: true,
+  }),
+)
+const supplies: [string, Kind, string?, string?, number?][] = [
+  ['Power supply', 'power', 'power'],
+  ['Distribution cabinet', 'power', 'distribution'],
+  ['Junction box', 'junction', 'junction'],
+  ['Junction enclosure', 'junction', 'enclosure'],
+  ['Inline connector', 'junction', 'connector'],
+  ['Flexible cable', 'wire', 'cable', '#f06b24', 0.013],
+  ['Rubber cable', 'wire', 'rubber', '#25282a', 0.017],
+  ['White cable', 'wire', 'white', '#efece5', 0.01],
+  ['Braided cable', 'wire', 'braid', '#506a79', 0.021],
+  ['Steel conduit', 'conduit', 'pipe', '#aab1b2', 0.031],
+  ['PVC conduit', 'conduit', 'pvc', '#e9e6dd', 0.023],
+  ['Cable trunking', 'conduit', 'trunk', '#d7dbd9', 0.047],
+  ['Conduit bend', 'conduit', 'bend'],
+  ['Cable clip', 'mount', 'clip'],
+  ['Cable holder', 'mount', 'clamp'],
+  ['Mounting plate', 'mount', 'plate'],
+  ['Suspension bracket', 'mount', 'hanger'],
+  ['Lamp holder', 'hardware', 'socket'],
+  ['Terminal enclosure', 'hardware', 'block'],
+  ['Reflector', 'hardware', 'reflect'],
+  ['Protective cover', 'hardware', 'cover'],
+  ['Mounting bracket', 'hardware', 'bracket'],
+  ['Starter holder', 'hardware', 'base'],
+]
+supplies.forEach(([name, kind, style, color, width], i) =>
+  add(style!, kind, name, `A-${i + 10}`, style!, i, { width, color, channels: 1 }),
+)
+const building: [string, string, Vec, Kind?][] = [
+  ['Concrete wall', 'wall', [3, 2.8, 0.16]],
+  ['Block wall', 'blocks', [3.6, 3, 0.17]],
+  ['Brick wall', 'brick', [2.4, 2.7, 0.14]],
+  ['Ceiling', 'ceiling', [3, 3, 0.14]],
+  ['Floor slab', 'floor', [3, 3, 0.12]],
+  ['Concrete pillar', 'pillar', [0.35, 3.5, 0.35]],
+  ['Steel beam', 'beam', [3.2, 0.24, 0.16]],
+  ['Timber beam', 'timber', [2.4, 0.18, 0.16]],
+  ['Steel frame', 'frame', [2.8, 2.7, 0.16]],
+  ['Doorframe', 'doorframe', [1.14, 2.2, 0.2]],
+  ['Wood panel', 'panel', [1.8, 1.2, 0.05]],
+  ['Window bay', 'window', [3, 3.9, 0.2]],
+  ['Shutter door', 'shutter', [3, 3.2, 0.16]],
+  ['Service door', 'door', [1.06, 2.19, 0.14]],
+  ['Metal ceiling', 'roof', [4, 4, 0.12]],
+  ['Service pipes', 'services', [3, 0.45, 0.26]],
+  ['Steel column', 'post', [0.22, 4, 0.22]],
+  ['Raised platform', 'platform', [3, 1.6, 0.26]],
+  ['Stock shelves', 'shelves', [2.2, 2.45, 0.63], 'furniture'],
+  ['Workbench', 'bench', [2.4, 0.92, 0.8], 'furniture'],
+  ['Tool cabinet', 'cabinet', [0.91, 0.95, 0.56], 'furniture'],
+  ['Locker', 'locker', [1, 1.96, 0.5], 'furniture'],
+  ['Wall tool rack', 'rack', [2.32, 0.78, 0.056], 'furniture'],
+  ['Work table', 'table', [1.6, 0.78, 0.8], 'furniture'],
+  ['Storage boxes', 'cartons', [0.95, 0.83, 0.7], 'furniture'],
+  ['Workshop stool', 'stool', [0.4, 0.65, 0.4], 'furniture'],
+  ['Step ladder', 'ladder', [0.6, 1.92, 0.82], 'furniture'],
+  ['Storage shelf', 'shelf', [1.62, 0.055, 0.43], 'furniture'],
+  ['Pallet', 'pallet', [1.2, 0.17, 0.9], 'furniture'],
+  ['Cable reel', 'reel', [0.6, 0.75, 0.7], 'furniture'],
+]
+building.forEach(([name, style, size, kind], i) =>
+  add(style, kind || 'structure', name, `B-${10 + i}`, style, i, { size }),
+)
+
+// Expansion range. Registered after the original catalog so existing saves keep their SKUs.
+const moreTints: [string, string, string, string, boolean][] = [
+  ['Extra warm', '2700K', '#ffb86b', '827', false],
+  ['Bright white', '5000K', '#f4f6ff', '850', false],
+  ['Sky white', '8000K', '#b5d2ff', '880', false],
+  ['Blacklight', 'UV-A', '#5b2dff', 'BLB', true],
+  ['Red', 'Red', '#ff3b30', 'R60', true],
+  ['Amber', 'Yellow', '#ffc233', 'Y62', true],
+  ['Grow light', 'Plant', '#ff5fd0', 'GRO', true],
+  ['Actinic', 'Actinic', '#4b6bff', 'A03', true],
+]
+for (const type of ['T8', 'T5', 'T12'] as Tube[]) {
+  for (const ft of [4, 2, 5, 8]) {
+    if (!profiles[type][ft]) continue
+    const watts = profiles[type][ft][1]
+    moreTints.forEach(([name, tint, color, code, special], j) => {
+      const options = special ? ['Specialty'] : type === 'T5' ? ['Triphosphor'] : ['Triphosphor', 'Halophosphate']
+      options.forEach((phosphor, k) =>
+        add(
+          `${type}-${ft}-${7 + j}-${k}`,
+          'tube',
+          `${type} ${name}`,
+          `F${watts}${type}/${k ? '6' + code.slice(1) : code}`,
+          type,
+          7 + j,
+          {
+            tube: type,
+            ft,
+            watts,
+            tint,
+            color,
+            phosphor,
+            internal: true,
+          },
+        ),
+      )
+    })
+  }
+}
+const moreFixtures: [string, string, number, number, Tube, number, boolean?][] = [
+  ['Hanging shop light', 'shoplight', 2, 4, 'T8', 0.23],
+  ['Wire-guard striplight', 'caged', 2, 4, 'T8', 0.17, true],
+  ['Explosion-proof fixture', 'exproof', 2, 4, 'T8', 0.21, true],
+  ['Cleanroom teardrop', 'cleanroom', 1, 4, 'T8', 0.11, true],
+  ['Exit sign light', 'exit', 1, 2, 'T5', 0.2, true],
+  ['Inspection hand lamp', 'handlamp', 1, 2, 'T5', 0.052, true],
+  ['Cove light channel', 'cove', 1, 4, 'T5', 0.07],
+  ['Sports hall guard fixture', 'gymbay', 4, 4, 'T5', 0.46, true],
+  ['Mirror vanity light', 'vanity', 1, 2, 'T8', 0.09, true],
+  ['Retail continuous strip', 'retail', 1, 8, 'T8', 0.06],
+]
+moreFixtures.forEach(([name, style, lamps, ft, tube, width, cover], i) =>
+  add(style, 'fixture', name, `LX-${200 + i * 4}-${lamps}`, style, 30 + i, {
+    lamps,
+    ft,
+    tube,
+    width,
+    cover,
+    internal: true,
+    watts: profiles[tube][ft][1],
+  }),
+)
+// The last number selects the shared housing proportions; each series adds its own hardware.
+const moreBallasts: [string, string, Kind, string, number, number, Tube, number, boolean?][] = [
+  ['Potted reactor ballast', 'potted', 'magnetic', 'Preheat', 1, 4, 'T12', 1],
+  ['Lead-lag twin ballast', 'leadlag', 'magnetic', 'Preheat', 2, 4, 'T8', 8],
+  ['Trigger-start ballast', 'trigger', 'magnetic', 'Rapid', 1, 2, 'T12', 3],
+  ['Cold-weather rapid start', 'coldrs', 'magnetic', 'Rapid', 2, 8, 'T12', 5],
+  ['Step-dim electronic', 'estep', 'electronic', 'Programmed', 2, 4, 'T8', 13, true],
+  ['Compact T5 electronic', 'ecomp', 'electronic', 'Programmed', 2, 4, 'T5', 12],
+  ['Three-lamp instant start', 'ewide', 'electronic', 'Instant', 3, 4, 'T8', 10],
+  ['Four-lamp programmed start', 'eqp', 'electronic', 'Programmed', 4, 4, 'T5', 14],
+  ['Six-lamp high-bay electronic', 'e6', 'electronic', 'Instant', 6, 4, 'T5', 15],
+]
+moreBallasts.forEach(([name, sku, kind, start, lamps, ft, tube, variant, dim], i) => {
+  const watts = profiles[tube][ft][1]
+  add(sku, kind, name, `${kind === 'electronic' ? 'HX' : 'EM'}${40 + i}-${lamps}${watts}`, sku, variant, {
+    tube,
+    ft,
+    lamps,
+    watts,
+    start,
+    dim,
+    internal: true,
+    make: ['Kern', 'Lumen', 'Solen'][i % 3],
+  })
+})
+const moreStarters: [string, Kind, number, number, string, string, number][] = [
+  ['Thermal switch starter', 'glow', 15, 65, '#8d6e4a', 'TS-4', 4],
+  ['Fast-pulse electronic', 'starter', 14, 80, '#c23b6a', 'EP-80', 5],
+  ['Resettable safety starter', 'safety', 4, 80, '#2f6fa3', 'SR-80', 3],
+  ['High-wattage glow starter', 'glow', 70, 125, '#d9d2bd', 'GS-125', 4],
+]
+moreStarters.forEach(([name, kind, minW, watts, color, model, variant], i) =>
+  add('st' + (7 + i), kind, name, model, 'st' + (7 + i), variant, {
+    watts,
+    minW,
+    color,
+    internal: true,
+    make: i % 2 ? 'Lumen' : 'Kern',
+  }),
+)
+const moreControls: [string, Kind, number][] = [
+  ['Pull-cord switch', 'switch', 1],
+  ['Key switch', 'switch', 1],
+  ['Emergency stop', 'switch', 1],
+  ['Rotary isolator', 'switch', 1],
+  ['Touch dimmer', 'dimmer', 1],
+  ['Twin slide station', 'dimmer', 2],
+]
+moreControls.forEach(([name, kind, channels], i) =>
+  add('ctrl' + (16 + i), kind, name, `K${17 + i}-${channels}`, 'ctrl' + (16 + i), 16 + i, { channels, internal: true }),
+)
+add('generator', 'power', 'Portable generator', 'PG-2200', 'generator', 40, { channels: 1 })
+add('outlet', 'power', 'Wall socket outlet', 'WS-13', 'outlet', 41, { channels: 1 })
+add('tray', 'conduit', 'Cable tray', 'A-40', 'tray', 42, { width: 0.11, color: '#aab0b1', channels: 1 })
+add('flex', 'conduit', 'Flexible conduit', 'A-41', 'flex', 43, { width: 0.027, color: '#3c4145', channels: 1 })
+add('flat', 'wire', 'Flat twin cable', 'A-42', 'flat', 44, { width: 0.012, color: '#c9ccc8', channels: 1 })
+add('swa', 'wire', 'Armoured cable', 'A-43', 'swa', 45, { width: 0.026, color: '#1d2022', channels: 1 })
+const moreBuilding: [string, string, Vec, Kind?][] = [
+  ['Steel drum', 'drum', [0.58, 0.89, 0.58], 'furniture'],
+  ['Traffic cone', 'cone', [0.36, 0.7, 0.36], 'furniture'],
+  ['Fire extinguisher', 'extinguisher', [0.2, 0.62, 0.2], 'furniture'],
+  ['Office desk', 'desk', [1.5, 0.74, 0.75], 'furniture'],
+  ['Office chair', 'chair', [0.6, 0.98, 0.6], 'furniture'],
+  ['Filing cabinet', 'filing', [0.47, 1.32, 0.62], 'furniture'],
+  ['Drill press', 'press', [0.5, 1.72, 0.72], 'furniture'],
+  ['Air compressor', 'compressor', [1.05, 0.86, 0.44], 'furniture'],
+  ['Sawhorse', 'sawhorse', [1.1, 0.76, 0.5], 'furniture'],
+  ['Wheelie bin', 'bin', [0.58, 1.07, 0.72], 'furniture'],
+  ['Sofa', 'sofa', [1.9, 0.82, 0.86], 'furniture'],
+  ['Hand truck', 'truck', [0.52, 1.25, 0.5], 'furniture'],
+  ['Safety railing', 'railing', [2, 1.1, 0.06]],
+  ['Mesh partition', 'mesh', [2.5, 2.2, 0.05]],
+  ['Glass partition', 'glasswall', [2, 2.4, 0.07]],
+]
+moreBuilding.forEach(([name, style, size, kind], i) =>
+  add(style, kind || 'structure', name, `B-${50 + i}`, style, 50 + i, { size }),
+)
+
+export const catalog = Object.values(specs)
+for (const s of catalog)
+  if (isBallast(s) || s.kind === 'fixture') {
+    for (const t of Object.keys(profiles) as Tube[]) for (const ft of [2, 4, 5, 8]) rated(s, t, ft)
+  }
+export const shortcuts = ['T8-4-0-0', 'twin', 'choke', 'st0', 'ctrl0', 'ctrl10', 'cable', 'junction']
+export const detail = (s: Spec) => {
+  if (s.kind === 'tube') return `${s.ft} ft  /  ${s.watts} W  /  ${s.tint}`
+  if (s.kind === 'fixture') return `${s.ft} ft  /  ${s.lamps} x ${s.tube}`
+  if (isBallast(s)) return `${s.lamps} x ${s.watts} W  /  ${s.tube}`
+  if (isStarter(s)) return `${s.minW}-${s.watts} W  /  ${s.model}`
+  if (isRoute(s)) return `${Math.round(s.width! * 1000)} mm  /  ${s.model}`
+  if (s.size) return `${s.size[0]} x ${s.size[1]} m`
+  return s.make + '  /  ' + s.model
+}
+export const title = (s: Spec) => (s.kind === 'tube' ? s.tube + ' Fluorescent Tube' : s.name)
+export const uid = () => Math.random().toString(36).slice(2, 11)
+export function part(sku: string, slot = 0): Part {
+  const s = specs[sku]
+  const e: Part = {
+    id: uid(),
+    sku,
+    p: [0, 0, 0],
+    q: [0, 0, 0, 1],
+    parts: [],
+    age: 0,
+    channels: Array(s.channels || 1).fill(1),
+    level: 1,
+    slot,
+  }
+  if (s.kind === 'fixture') {
+    e.parts = [part('block'), part('reflect'), part('bracket', 0), part('bracket', 1)]
+    if (s.cover) e.parts.push(part('cover'))
+    for (let i = 0; i < s.lamps! * 2; i++) e.parts.push(part('socket', i))
+  }
+  return e
+}
+export const bySlot = (e: Part, key: string, n = 0) =>
+  e.parts.find((p) => (p.slot || 0) === n && (p.sku === key || specs[p.sku].kind === key))
+export const ballastAt = (e: Part, n: number) =>
+  e.parts.find((p) => isBallast(specs[p.sku]) && (p.slot || 0) <= n && (p.slot || 0) + specs[p.sku].lamps! > n)
+export const starterAt = (e: Part, n: number) => e.parts.find((p) => isStarter(specs[p.sku]) && p.slot === n)
+
+export function fit(e: Part, s: Spec, prefer?: number): { slot: number; error?: string } {
+  const f = specs[e.sku],
+    fail = (error: string) => ({ slot: -1, error })
+  if (f.kind !== 'fixture' || !isInsert(s)) return fail('Requires a fixture')
+  if (s.tube && (f.tube !== s.tube || s.ft !== f.ft)) return fail(`Requires ${f.ft} ft ${f.tube} / ${f.watts} W`)
+  const cap =
+    s.sku === 'socket'
+      ? f.lamps! * 2
+      : s.sku === 'bracket'
+        ? 2
+        : s.kind === 'hardware' && s.sku !== 'base'
+          ? 1
+          : f.lamps!
+  const indices = Array.from({ length: cap }, (_, i) => i)
+  if (prefer !== undefined && prefer < cap) indices.unshift(prefer)
+  if (isStarter(s) && (s.watts! < f.watts! || s.minW! > f.watts!)) return fail(`Starter must support ${f.watts} W`)
+  if (s.sku === 'cover' && !f.cover) return fail('Open housing has no cover rail')
+  if (isBallast(s) && s.lamps! > cap) return fail(`Fits up to ${cap} lamps`)
+  let message = 'All matching slots are occupied'
+  for (const i of indices) {
+    if (isBallast(s)) {
+      if (i + s.lamps! > cap) continue
+      let ok = true
+      for (let k = i; k < i + s.lamps!; k++) {
+        if (ballastAt(e, k)) ok = false
+        if (!usesStarter(s) && (starterAt(e, k) || bySlot(e, 'base', k))) {
+          ok = false
+          message = 'Remove the starter and holder first'
+        }
+      }
+      if (ok) return { slot: i }
+    } else if (isStarter(s) || s.sku === 'base') {
+      const b = ballastAt(e, i)
+      if (!b || !usesStarter(specs[b.sku])) {
+        message = 'Requires a preheat magnetic ballast'
+        continue
+      }
+      if (s.sku === 'base' && !bySlot(e, 'base', i)) return { slot: i }
+      if (isStarter(s) && !starterAt(e, i)) {
+        if (bySlot(e, 'base', i)) return { slot: i }
+        message = 'Fit a starter holder first'
+      }
+    } else if (s.kind === 'tube') {
+      if (!bySlot(e, 'socket', 2 * i) || !bySlot(e, 'socket', 2 * i + 1)) {
+        message = 'Missing lamp holder'
+        continue
+      }
+      if (!bySlot(e, 'tube', i)) return { slot: i }
+    } else if (!bySlot(e, s.sku, i)) return { slot: i }
+  }
+  return fail(message)
+}
+export function insert(e: Part, p: Part, slot: number) {
+  p.slot = slot
+  e.parts.push(p)
+  const s = specs[p.sku]
+  // Preheat trays include replaceable, empty sockets, never an installed starter.
+  if (usesStarter(s))
+    for (let i = slot; i < slot + s.lamps!; i++) if (!bySlot(e, 'base', i)) e.parts.push(part('base', i))
+}

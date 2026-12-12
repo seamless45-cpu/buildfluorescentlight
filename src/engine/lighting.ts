@@ -1,0 +1,298 @@
+import * as T from 'three'
+import { length, specs, type Part } from '../game/catalog'
+import { LampSim } from '../game/power'
+import { templates } from '../game/world'
+import type { Session } from '../game/session'
+import { beam, suspension, transmission, type LampRig } from './models'
+import { directions, irradiance, nx, ny, nz, tubeAxes, volumeData, volumeScale } from './shading'
+
+export interface FixtureLight {
+  o: Part
+  pos: T.Vector3
+  normal: T.Vector3
+  axis: T.Vector3
+  rigs: LampRig[]
+  power: number
+  color: T.Color
+  score: number
+  bounce: T.Vector3
+}
+
+export function makeLight(o: Part, rigs: LampRig[]): FixtureLight {
+  const s = specs[o.sku],
+    hang = suspension(s) && !o.finish?.startsWith('suspended') ? 0.46 : 0
+  const q = new T.Quaternion(...o.q)
+  const normal = new T.Vector3(0, 0, 1).applyQuaternion(q)
+  const axis = new T.Vector3(1, 0, 0).applyQuaternion(q)
+  const pos = new T.Vector3(...o.p).addScaledVector(normal, 0.24 + hang)
+  const bounce = pos.clone().addScaledVector(normal, Math.min(2.35, Math.max(0.34, pos.y - 0.2)))
+  return { o, normal, axis, pos, rigs, power: 0, score: 0, color: new T.Color(), bounce }
+}
+
+const hash = (id: string) => {
+  let h = 2166136261
+  for (let i = 0; i < id.length; i++) h = Math.imul(h ^ id.charCodeAt(i), 16777619)
+  return h >>> 0
+}
+
+export class Illumination {
+  sun = new T.DirectionalLight('#ffe2bc', 5.8)
+  ambient = new T.HemisphereLight('#d6e5ff', '#ffe1c2', 0.9)
+  lights: T.PointLight[] = []
+  lamps: FixtureLight[] = []
+  /** Some lamp is starting, flashing or flickering and needs full-rate frames. */
+  busy = false
+  /** Slow visible change only, such as striations in a cold tube. */
+  drift = false
+  /** Eye adaptation, applied as tone-mapping exposure. */
+  exposure = 1
+  hum = 0
+  clicks = 0
+  private keyLight?: T.SpotLight
+  private sims = new Map<string, LampSim>()
+  private live = new Set<string>()
+  private rev = -1
+  private gridStamp = ''
+  private test = 0
+  private id = ''
+  private t = -10
+  private c = new T.Color()
+  private v = new T.Vector3()
+
+  constructor(
+    public scene: T.Scene,
+    public session: Session,
+    localShadows = true,
+  ) {
+    const sun = this.sun
+    sun.position.set(-16, 8.5, -8.5)
+    sun.castShadow = true
+    sun.shadow.mapSize.set(2048, 2048)
+    sun.shadow.normalBias = 0.016
+    sun.shadow.bias = -0.00022
+    sun.shadow.radius = 2
+    sun.shadow.camera.left = sun.shadow.camera.bottom = -11
+    sun.shadow.camera.right = sun.shadow.camera.top = 11
+    sun.shadow.camera.near = 1
+    sun.shadow.camera.far = 49
+    sun.shadow.camera.updateProjectionMatrix()
+    sun.shadow.autoUpdate = false
+    sun.shadow.needsUpdate = true
+    scene.add(sun, this.ambient, sun.target)
+    for (let i = 0; i < 6; i++) {
+      const light = new T.PointLight(0xffffff, 0, 6.5, 2)
+      this.lights.push(light)
+      scene.add(light)
+    }
+    if (localShadows) {
+      const spot = (this.keyLight = new T.SpotLight('#ffffff', 0, 7, Math.PI * 0.43, 0.65, 2))
+      spot.castShadow = true
+      spot.shadow.mapSize.set(768, 768)
+      spot.shadow.radius = 4
+      spot.shadow.camera.near = 0.065
+      spot.shadow.normalBias = 0.012
+      spot.shadow.bias = -0.00045
+      spot.shadow.autoUpdate = false
+      scene.add(spot, spot.target)
+    }
+  }
+  dispose() {
+    this.sun.shadow.dispose()
+    this.keyLight?.shadow.dispose()
+  }
+
+  // One-bounce irradiance volume. All sources contribute, even beyond the direct light budget.
+  private bounce() {
+    const { w } = this.session,
+      [, width, , height] = templates[w.template]
+    const fills = w.day ? w.objects.filter((o) => o.sku === 'window').length : 0
+    let i = 0
+    for (let z = 0; z < nz; z++)
+      for (let y = 0; y < ny; y++)
+        for (let x = 0; x < nx; x++) {
+          const X = ((x + 0.5) / nx - 0.5) / volumeScale.x,
+            Y = (y + 0.5) / ny / volumeScale.y,
+            Z = ((z + 0.5) / nz - 0.5) / volumeScale.z
+          const distance = Math.abs(X + width * 0.5)
+          const daylight = fills ? 1.62 / (1 + 0.11 * distance * distance + 0.32 * (Y - height * 0.48) ** 2) : 0
+          let r = daylight * 0.87,
+            g = daylight * 0.96,
+            b = daylight * 1.1
+          for (const l of this.lamps) {
+            if (l.power < 0.01) continue
+            const p = l.pos,
+              t = l.bounce
+            const v =
+              l.power *
+              (0.37 / (2.4 + (X - t.x) ** 2 + (Y - t.y) ** 2 + (Z - t.z) ** 2) +
+                0.18 / (0.54 + (X - p.x) ** 2 + (Y - p.y) ** 2 + (Z - p.z) ** 2))
+            r += l.color.r * v
+            g += l.color.g * v
+            b += l.color.b * v
+          }
+          volumeData[i++] = Math.min(255, r * 63)
+          volumeData[i++] = Math.min(255, g * 63)
+          volumeData[i++] = Math.min(255, b * 63)
+          volumeData[i++] = 255
+        }
+    irradiance.needsUpdate = true
+  }
+  /** Indirect light level around a point, read back from the CPU copy of the volume. */
+  private ambientAt(p: T.Vector3) {
+    const cell = (v: number, n: number) => Math.min(n - 1, Math.max(0, Math.floor(v * n)))
+    const x = cell(p.x * volumeScale.x + 0.5, nx),
+      y = cell(p.y * volumeScale.y, ny),
+      z = cell(p.z * volumeScale.z + 0.5, nz)
+    const i = 4 * (x + nx * (y + ny * z))
+    return (volumeData[i] * 0.3 + volumeData[i + 1] * 0.6 + volumeData[i + 2] * 0.1) / 63
+  }
+
+  update(now: number, camera: T.Camera, dt: number) {
+    const game = this.session,
+      w = game.w,
+      day = w.day,
+      first = this.id !== w.id
+    if (first) this.sims.clear()
+    const retest = this.test !== game.test
+    this.test = game.test
+    const prune = this.rev !== game.revision
+    if (prune) {
+      this.rev = game.revision
+      this.live.clear()
+    }
+    const outdoors = ['canopy', 'empty'].includes(w.template)
+    this.ambient.intensity = day ? (outdoors ? 1.8 : 0.52) : 0.17
+    this.sun.intensity = day ? 11.6 : 0.058
+    this.scene.environmentIntensity = day ? 0.46 : 0.106
+    const c = this.c,
+      reduced = game.settings.flash,
+      speed = game.settings.speed
+    let busy = false,
+      drift = false,
+      hum = 0,
+      clicks = 0
+    let stamp = (day ? 'd' : 'n') + w.id + ':' + game.revision + ';'
+    for (const l of this.lamps) {
+      l.color.setRGB(0, 0, 0)
+      l.power = 0
+      const runs = game.circuit.runs.get(l.o.id),
+        s = specs[l.o.sku]
+      if (!runs) continue
+      const near = camera.position.distanceToSquared(l.pos),
+        pass = transmission(s)
+      for (const rig of l.rigs) {
+        const run = runs[rig.index]
+        if (!run?.lamp) continue
+        const lamp = run.lamp,
+          ts = specs[lamp.sku],
+          special = ts.phosphor === 'Specialty'
+        let sim = this.sims.get(lamp.id)
+        if (!sim) {
+          sim = new LampSim(hash(lamp.id))
+          this.sims.set(lamp.id, sim)
+          if (first && run.drive) sim.settle(lamp.age)
+        }
+        if (prune) this.live.add(lamp.id)
+        if (retest) sim.restart()
+        const g = sim.step(dt, run, reduced)
+
+        c.set(ts.color!)
+        if (ts.phosphor === 'Halophosphate') {
+          c.r *= 0.93
+          c.b *= 0.854
+        }
+        // A cold discharge is dimmer and slightly pink until the mercury vapour builds up.
+        if (!special && g.tint > 0.02) {
+          c.r *= 1 + 0.05 * g.tint
+          c.g *= 1 - 0.11 * g.tint
+          c.b *= 1 - 0.03 * g.tint
+        }
+        rig.lamp.emissive.copy(c)
+        rig.arc.value.set(g.intensity * (special ? 1.56 : 3.7), g.fill, g.swirl, now % 628)
+        rig.end.value.set(g.ends[0], g.ends[1], Math.min(1, lamp.age * lamp.age * 0.94), 0)
+        if (rig.starter) rig.starter.opacity = g.starter * (0.62 + 0.38 * Math.sin(now * 83 + rig.index * 2))
+        const out = g.intensity * g.fill
+        rig.halo.opacity = Math.min(0.37, out * 0.29)
+        const gain = out * (ts.watts! / 36) * 1.81 * pass
+        l.power += gain
+        l.color.r += c.r * gain
+        l.color.g += c.g * gain
+        l.color.b += c.b * gain
+
+        if (sim.busy) busy = true
+        if (g.swirl > 0.03 && near < 400) drift = true
+        if (g.click && near < 120) clicks += 1 / (1 + near * 0.12)
+        if (run.drive && run.gear && specs[run.gear.sku].kind === 'magnetic')
+          hum += (1 + 2 * run.gear.age) / (1.5 + near)
+        if (run.drive && speed > 0) {
+          const hours = (dt * speed) / 3600,
+            alive = lamp.age < 1
+          // Every start costs a little emitter, on top of burning hours.
+          lamp.age = Math.min(
+            1,
+            lamp.age + hours / (ts.phosphor === 'Triphosphor' ? 22000 : 10000) + (g.click ? 0.00008 : 0),
+          )
+          if (run.gear) run.gear.age = Math.min(1, run.gear.age + hours / (35000 * specs[run.gear.sku].lamps!))
+          if (run.starter) run.starter.age = Math.min(1, run.starter.age + hours / 16500)
+          if (alive && (lamp.age >= 1 || run.gear?.age === 1 || run.starter?.age === 1)) game.changed()
+        }
+      }
+      if (l.power > 0) l.color.multiplyScalar(1 / l.power)
+      l.score = l.power / (2 + near)
+      stamp += Math.round(l.power * 2) + ','
+    }
+    if (prune) for (const id of this.sims.keys()) if (!this.live.has(id)) this.sims.delete(id)
+    if (stamp !== this.gridStamp && (first || now - this.t > 0.1)) {
+      this.gridStamp = stamp
+      this.t = now
+      this.bounce()
+    }
+    this.id = w.id
+
+    // Eyes open up in a dark room and close down again when the lamps strike.
+    const level = this.ambientAt(camera.position) + (day ? (outdoors ? 1.6 : 0.22) : 0)
+    const target = 1.75 - 0.75 * Math.min(1, level / 0.9)
+    if (first) this.exposure = target
+    else this.exposure += (target - this.exposure) * (1 - Math.exp(-dt * (target < this.exposure ? 3 : 1.1)))
+    this.busy = busy || Math.abs(target - this.exposure) > 0.02
+    this.drift = drift
+    this.hum = hum
+    this.clicks = clicks
+
+    const closest = this.lamps.filter((l) => l.power > 0).sort((a, b) => b.score - a.score)
+    const spot = this.keyLight,
+      primary = closest[0]
+    if (spot) {
+      spot.castShadow = game.settings.shadows
+      spot.intensity = 0
+      if (primary && spot.castShadow) {
+        const refresh = !spot.position.equals(primary.pos) || this.sun.shadow.needsUpdate
+        spot.position.copy(primary.pos)
+        spot.target.position.copy(primary.pos).add(primary.normal)
+        spot.color.copy(primary.color)
+        spot.intensity = 0.53 * primary.power
+        if (refresh) spot.shadow.needsUpdate = true
+      }
+    }
+    const v = this.v
+    for (const [i, light] of this.lights.entries()) {
+      const lamp = closest[i]
+      if (!lamp) {
+        light.intensity = 0
+        continue
+      }
+      const s = specs[lamp.o.sku],
+        len = length(s)
+      light.position.copy(lamp.pos)
+      light.color.copy(lamp.color)
+      light.intensity = lamp.power * (i === 0 && spot?.castShadow ? 0.58 : 1)
+      light.distance = Math.min(9, 4 + len * 1.52)
+      tubeAxes[i]
+        .copy(lamp.axis)
+        .transformDirection(camera.matrixWorldInverse)
+        .multiplyScalar(len * 0.43)
+      v.copy(lamp.normal).transformDirection(camera.matrixWorldInverse)
+      directions[i].set(v.x, v.y, v.z, beam(s))
+    }
+  }
+}
