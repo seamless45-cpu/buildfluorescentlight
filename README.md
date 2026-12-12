@@ -6,6 +6,14 @@ First-person fluorescent lighting sandbox built with Vite, React, TypeScript and
 
 Run `npm install`, then `npm run dev`. A WebGL 2 browser is required. For production, serve the entire `dist` directory from `npm run build`, including the maps and carry sprites. Run `npx tsc --noEmit` and `npx tsx --test tests/*.test.ts` for static and simulation checks.
 
+## Publishing
+
+[Open Lumen on GitHub Pages](https://seamless45-cpu.github.io/buildfluorescentlight/). Pages serves the root of `main` as static files. It cannot compile TypeScript or JSX.
+
+- Edit `src/index.html` and the files in `src/`, not the generated root `index.html`.
+- Run `npm run build` before committing changes. It creates `dist/` for standalone hosting and refreshes the root `index.html` for Pages. Commit that page with the source changes. It uses the existing `public/` folder, so no duplicate textures or `dist/` files need to be committed.
+- Use `npm run preview` to test `dist/`, or serve the repository root with a static server to check the Pages version. Keep asset URLs relative so either version works in a project subdirectory.
+
 ## Getting started
 
 - Drag to turn or use L for mouse lock. Walk with WASD or the joystick. Hold Shift to run, C to crouch, Space to jump or Z to zoom.

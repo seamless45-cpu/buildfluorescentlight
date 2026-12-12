@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "postbuild": "node scripts/pages.mjs",
     "preview": "vite preview"
   },
   "dependencies": {

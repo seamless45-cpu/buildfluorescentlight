@@ -62,7 +62,7 @@ export function texture(name: string, rx = 1, ry = 1) {
       files.set(
         name,
         new T.TextureLoader().load(
-          `/maps/${name}.webp`,
+          `./maps/${name}.webp`,
           (base) => {
             for (const view of textures.values()) if (view.source === base.source) view.needsUpdate = true
             complete()
