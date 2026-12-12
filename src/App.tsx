@@ -42,7 +42,7 @@ export default function App() {
           aria-hidden="true"
           alt=""
           fetchPriority="high"
-          src="/workshop-start.webp"
+          src="./workshop-start.webp"
         />
       )}
       <Hud game={game} />

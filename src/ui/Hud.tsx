@@ -88,10 +88,10 @@ function Carry({ game: g }: Props) {
     <div className={`carry ${tube ? 'tube' : ''} ${g.w.day ? '' : 'night'}`} key={e.id} id="carry" aria-hidden="true">
       <div className="carry-motion">
         {tube ? (
-          <img src="/carry.webp" alt="" />
+          <img src="./carry.webp" alt="" />
         ) : (
           <>
-            <img className="palm" src="/palm.webp" alt="" />
+            <img className="palm" src="./palm.webp" alt="" />
             <Viewer className={'in-hand ' + (small ? 'mini' : big ? 'big' : '')} object={e} carry />
           </>
         )}
@@ -308,7 +308,7 @@ function Belt({ game: g }: Props) {
               title={`${i + 1}   ${s.name} (${detail(s)})`}
             >
               <span>{i + 1}</span>
-              <img alt="" src={`/items/${i}.webp`} draggable={false} />
+              <img alt="" src={`./items/${i}.webp`} draggable={false} />
             </button>
           )
         })}
