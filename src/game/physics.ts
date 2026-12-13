@@ -100,9 +100,28 @@ export function cathodeHeat(lampAmps: number) {
 export const EMISSION_C = 800
 export const RUN_C = 1050
 export const EVAPORATE_C = 1300
-/** Cathode fall: volts dropped at each electrode. Glow mode is hundreds, an arc is about 10-15. */
+/**
+ * Cathode fall: the volts dropped at each electrode.
+ *
+ * Glow mode — a cold electrode emitting by ion bombardment — needs several hundred volts, which is
+ * why a lamp that will not strike draws a high voltage across itself. A thermionic arc drops to
+ * 10-15 V, but the exact figure is not constant: it falls with frequency because the ion space
+ * charge in front of the electrode persists between half-cycles, so the discharge stays
+ * concentrated on one cathode spot that is efficiently heated. Measured values are about 11 V on
+ * DC, 10 V at 50 Hz and 6 V at 43 kHz.
+ *
+ * That is not a cosmetic difference. The cathode fall is power dissipated *at the electrode*, so a
+ * magnetic installation spends nearly twice as much of each half-cycle bombarding its own cathodes
+ * as an electronic one does, and that is a real part of why lamps last longer on high-frequency
+ * gear.
+ */
 export const FALL_GLOW_V = 180
-export const FALL_ARC_V = 12
+/** Thermionic cathode fall at a given operating frequency, in volts per electrode. */
+export function cathodeFall(frequency: number) {
+  if (frequency >= 20000) return 6
+  // 10 V at mains, easing toward the DC figure as the frequency falls away.
+  return frequency <= 0 ? 11 : 10
+}
 /**
  * What the glow starter does, in seconds. A bimetal strip in a small argon-filled bulb: the
  * 100 Hz-ignited glow discharge heats it until the contacts close (0.3-1.5 s), the cathodes then

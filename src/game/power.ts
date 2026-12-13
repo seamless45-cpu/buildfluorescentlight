@@ -1,5 +1,7 @@
 import { ballastAt, bySlot, judge, specs, starterAt, usesStarter, type Install, type Part } from './catalog'
 import {
+  cathodeFall,
+  FALL_GLOW_V,
   endBlackening,
   lumenDepreciation,
   mercuryOutput,
@@ -135,8 +137,19 @@ export function solve(w: World): Circuit {
         gear,
         starter,
         issue,
-        // The drive is the supply, shaped by the mismatch: a weak choke cannot sustain a full arc.
-        drive: !issue && feed ? feed.power * Math.min(1.35, verdict?.drive ?? 1) : 0,
+        /*
+         * The drive is the supply, shaped by the mismatch and by the gear's own ballast factor.
+         *
+         * Ballast factor is the fraction of the lamp's *rated* lumens the gear delivers, and it is
+         * a published number per ballast: a cheap under-driven "low energy" unit at 0.86 genuinely
+         * makes less light from the same tube than a reference ballast at 1.0, and a high-output
+         * one at 1.1 makes more. Folding it in here means the workshop is lit by the gear that is
+         * actually fitted — the same tube on two different ballasts gives two different rooms,
+         * which is true and was not previously expressible.
+         */
+        drive: !issue && feed
+          ? feed.power * Math.min(1.35, verdict?.drive ?? 1) * (gear ? (specs[gear.sku].factor ?? 1) : 1)
+          : 0,
         /*
          * The air the tube actually sits in.
          *
@@ -845,7 +858,10 @@ export class LampSim {
     o.rawGlow = glowEnds
     this.detail.ripple = ripple
     this.detail.rectifying = rectifying
-    this.detail.cathodeFall = glowEnds[0] > 0 || glowEnds[1] > 0 ? 180 : 12
+    // The cathode fall is the power the electrodes absorb, and it depends on the gear's frequency:
+    // about 10 V per electrode on a 50 Hz magnetic choke, 6 V on 45 kHz electronic gear.
+    this.detail.cathodeFall =
+      glowEnds[0] > 0 || glowEnds[1] > 0 ? FALL_GLOW_V : cathodeFall(b.kind === 'electronic' ? 45000 : 50)
     // The coating holds light only while the arc is running; a lamp that fails to strike leaves a
     // black tube, not a glowing one. What is left then fades at the phosphor's own rate.
     this.after = this.decay(dt, this.phase === 'run' || this.phase === 'spread' ? o.intensity : 0, spec)

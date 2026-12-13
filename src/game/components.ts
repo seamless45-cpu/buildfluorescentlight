@@ -380,6 +380,14 @@ export interface BallastLine {
   start: 'Preheat' | 'Rapid' | 'Programmed' | 'Instant' | 'Soft preheat'
   /** Losses in the ballast itself, in watts, at rated load. */
   loss: number
+  /**
+   * Ballast factor: the lamp lumens this gear actually produces as a fraction of the reference
+   * ballast the lamp was rated on. ANSI C82.1 requires at least 0.925 for a normal ballast; the
+   * real market runs from about 0.78 ("low energy", which deliberately underdrives the lamp) to
+   * 1.15 ("high output"). It is the single biggest reason two installations of identical fittings
+   * and identical tubes can look different, and the catalogue had no notion of it at all.
+   */
+  factor?: number
   /** Prefix for the printed model code. */
   model: string
   sizes: [Tube, number][]
@@ -390,22 +398,22 @@ export interface BallastLine {
 export const ballastLines: BallastLine[] = [
   // Magnetic chokes. A choke is a lump of iron and copper: its loss barely changes between makers,
   // but its construction decides how loudly it hums and how well it holds a worn lamp.
-  { maker: 'Philips', family: 'BTA', kind: 'magnetic', start: 'Preheat', loss: 5.2, model: 'BTA', sizes: [['T8', 4], ['T8', 5], ['T8', 2], ['T12', 4]], note: 'Philips BTA: tightly wound, runs quiet, holds a tired lamp well' },
-  { maker: 'Osram', family: 'Vorschaltgerät', kind: 'magnetic', start: 'Preheat', loss: 5.7, model: 'VS', sizes: [['T8', 4], ['T12', 4], ['T12', 8]], note: 'Osram magnetic gear: a little more loss, and it hums' },
-  { maker: 'Sylvania', family: 'Magnetic choke', kind: 'magnetic', start: 'Preheat', loss: 5.9, model: 'MAG', sizes: [['T8', 4], ['T8', 2], ['T12', 4], ['T12', 2], ['T12', 5]], note: 'Sylvania choke: cheap iron, louder as it ages' },
-  { maker: 'General Electric', family: 'Magnetic choke', kind: 'magnetic', start: 'Preheat', loss: 6.1, model: 'GE-M', sizes: [['T12', 4], ['T8', 4]], note: 'GE magnetic ballast: the old F40 workhorse' },
-  { maker: 'Helvar', family: 'EL', kind: 'magnetic', start: 'Preheat', loss: 5, model: 'EL', sizes: [['T8', 4], ['T8', 5], ['T12', 4]], note: 'Helvar EL series: quietest of the chokes, best regulation' },
-  { maker: 'General Electric', family: 'Rapid Start', kind: 'magnetic', start: 'Rapid', loss: 6.8, model: 'RS', sizes: [['T8', 4], ['T12', 8]], note: 'GE Rapid Start: 3.6 V cathode heating, strikes on a cold night' },
-  { maker: 'Sylvania', family: 'Rapid Start', kind: 'magnetic', start: 'Rapid', loss: 6.6, model: 'RS-SY', sizes: [['T8', 4], ['T8', 5]], note: 'Sylvania rapid start: soft strike, heavy cathode load' },
+  { maker: 'Philips', family: 'BTA', kind: 'magnetic', start: 'Preheat', loss: 5.2, model: 'BTA', sizes: [['T8', 4], ['T8', 5], ['T8', 2], ['T12', 4]], note: 'Philips BTA: tightly wound, runs quiet, holds a tired lamp well', factor: 0.97 },
+  { maker: 'Osram', family: 'Vorschaltgerät', kind: 'magnetic', start: 'Preheat', loss: 5.7, model: 'VS', sizes: [['T8', 4], ['T12', 4], ['T12', 8]], note: 'Osram magnetic gear: a little more loss, and it hums', factor: 0.92 },
+  { maker: 'Sylvania', family: 'Magnetic choke', kind: 'magnetic', start: 'Preheat', loss: 5.9, model: 'MAG', sizes: [['T8', 4], ['T8', 2], ['T12', 4], ['T12', 2], ['T12', 5]], note: 'Sylvania choke: cheap iron, louder as it ages', factor: 0.88 },
+  { maker: 'General Electric', family: 'Magnetic choke', kind: 'magnetic', start: 'Preheat', loss: 6.1, model: 'GE-M', sizes: [['T12', 4], ['T8', 4]], note: 'GE magnetic ballast: the old F40 workhorse', factor: 0.92 },
+  { maker: 'Helvar', family: 'EL', kind: 'magnetic', start: 'Preheat', loss: 5, model: 'EL', sizes: [['T8', 4], ['T8', 5], ['T12', 4]], note: 'Helvar EL series: quietest of the chokes, best regulation', factor: 0.96 },
+  { maker: 'General Electric', family: 'Rapid Start', kind: 'magnetic', start: 'Rapid', loss: 6.8, model: 'RS', sizes: [['T8', 4], ['T12', 8]], note: 'GE Rapid Start: 3.6 V cathode heating, strikes on a cold night', factor: 0.95 },
+  { maker: 'Sylvania', family: 'Rapid Start', kind: 'magnetic', start: 'Rapid', loss: 6.6, model: 'RS-SY', sizes: [['T8', 4], ['T8', 5]], note: 'Sylvania rapid start: soft strike, heavy cathode load', factor: 0.93 },
   // Electronic. These are the ones whose product names people know, and whose starting behaviour
   // is genuinely different: programmed, warm, soft, instant.
-  { maker: 'Philips', family: 'HF-Performer', kind: 'electronic', start: 'Programmed', loss: 3, model: 'HF-P', sizes: [['T8', 4], ['T8', 5], ['T8', 8], ['T5', 4], ['T5', 5], ['T5', 2], ['T12', 4]], note: 'Philips HF-Performer: programmed start, 100 kHz, dimmable versions exist' },
-  { maker: 'Philips', family: 'HF-Matchbox', kind: 'electronic', start: 'Instant', loss: 2.6, model: 'HF-M', sizes: [['T8', 4], ['T5', 4]], note: 'HF-Matchbox: compact instant-start gear, hard on the cathodes' },
-  { maker: 'Osram', family: 'QUICKTRONIC', kind: 'electronic', start: 'Programmed', loss: 3.1, model: 'QT', sizes: [['T8', 4], ['T8', 5], ['T8', 8], ['T5', 4], ['T5', 5], ['T5', 2]], note: 'Osram QUICKTRONIC: fast warm start, 45 kHz' },
-  { maker: 'Osram', family: 'QUICKTRONIC IN', kind: 'electronic', start: 'Instant', loss: 2.8, model: 'QT-IN', sizes: [['T8', 4], ['T5', 4]], note: 'QUICKTRONIC Instant: cold strike, cheapest gear, shortest lamp life' },
-  { maker: 'Tridonic', family: 'PC TOP', kind: 'electronic', start: 'Programmed', loss: 2.9, model: 'PC', sizes: [['T8', 4], ['T8', 5], ['T5', 4], ['T5', 2], ['T12', 4], ['T12', 5], ['T12', 2]], note: 'Tridonic PC TOP: 1.5 s gentle preheat, EEI A2, kindest to the lamp' },
-  { maker: 'Tridonic', family: 'PC Dim', kind: 'electronic', start: 'Programmed', loss: 3.4, model: 'PCD', sizes: [['T8', 4], ['T5', 4]], dim: true, note: 'Tridonic PC Dim: dimming programmed gear, down to 3 %' },
-  { maker: 'Helvar', family: 'EL-i', kind: 'electronic', start: 'Programmed', loss: 3.3, model: 'EL-i', sizes: [['T8', 4], ['T8', 5]], note: 'Helvar EL-i: quiet, dimmable, programmed' },
+  { maker: 'Philips', family: 'HF-Performer', kind: 'electronic', start: 'Programmed', loss: 3, model: 'HF-P', sizes: [['T8', 4], ['T8', 5], ['T8', 8], ['T5', 4], ['T5', 5], ['T5', 2], ['T12', 4]], note: 'Philips HF-Performer: programmed start, 100 kHz, dimmable versions exist', factor: 0.98 },
+  { maker: 'Philips', family: 'HF-Matchbox', kind: 'electronic', start: 'Instant', loss: 2.6, model: 'HF-M', sizes: [['T8', 4], ['T5', 4]], note: 'HF-Matchbox: compact instant-start gear, hard on the cathodes', factor: 0.86 },
+  { maker: 'Osram', family: 'QUICKTRONIC', kind: 'electronic', start: 'Programmed', loss: 3.1, model: 'QT', sizes: [['T8', 4], ['T8', 5], ['T8', 8], ['T5', 4], ['T5', 5], ['T5', 2]], note: 'Osram QUICKTRONIC: fast warm start, 45 kHz', factor: 1.0 },
+  { maker: 'Osram', family: 'QUICKTRONIC IN', kind: 'electronic', start: 'Instant', loss: 2.8, model: 'QT-IN', sizes: [['T8', 4], ['T5', 4]], note: 'QUICKTRONIC Instant: cold strike, cheapest gear, shortest lamp life', factor: 0.88 },
+  { maker: 'Tridonic', family: 'PC TOP', kind: 'electronic', start: 'Programmed', loss: 2.9, model: 'PC', sizes: [['T8', 4], ['T8', 5], ['T5', 4], ['T5', 2], ['T12', 4], ['T12', 5], ['T12', 2]], note: 'Tridonic PC TOP: 1.5 s gentle preheat, EEI A2, kindest to the lamp', factor: 0.95 },
+  { maker: 'Tridonic', family: 'PC Dim', kind: 'electronic', start: 'Programmed', loss: 3.4, model: 'PCD', sizes: [['T8', 4], ['T5', 4]], dim: true, note: 'Tridonic PC Dim: dimming programmed gear, down to 3 %', factor: 0.97 },
+  { maker: 'Helvar', family: 'EL-i', kind: 'electronic', start: 'Programmed', loss: 3.3, model: 'EL-i', sizes: [['T8', 4], ['T8', 5]], note: 'Helvar EL-i: quiet, dimmable, programmed', factor: 0.96 },
 ]
 
 /** A real starter: the glow bottle, the safety can, the electronic replacement. */
