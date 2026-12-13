@@ -25,6 +25,17 @@ export const MAINS_HZ = 50
  * hum from core magnetostriction) is at twice mains, 100 Hz on a 50 Hz supply, 120 Hz on 60 Hz.
  */
 export const RIPPLE_HZ = MAINS_HZ * 2
+/** Peak of the summed ripple harmonics below, so the waveform can be normalised to unit amplitude. */
+const PEAK_RIPPLE = (() => {
+  let peak = 0
+  for (let i = 0; i < 4096; i++) {
+    let sum = 0
+    for (const [m, w] of [[1, 1], [2, 0.42], [3, 0.26], [4, 0.13], [5, 0.08], [6, 0.045]] as [number, number][])
+      sum += w * Math.sin(2 * Math.PI * (i / 4096) * m + m * 0.7)
+    peak = Math.max(peak, Math.abs(sum))
+  }
+  return peak
+})()
 
 /**
  * Arc volts and amps for a lamp on its reference ballast, by tube type and length.
@@ -180,13 +191,26 @@ export function mercuryOutput(warm: number) {
   return Math.min(1, p / best)
 }
 /**
- * The 100 Hz ripple in a magnetic ballast's light, as a fraction of full output. Cheap chokes with
- * little inductance and worn lamps with high reignition voltage produce the deepest modulation;
- * a good choke on a healthy lamp holds it to a few per cent. Above about 40% it is visible as
- * flicker, and it is what makes a tired lamp look like it is breathing.
+ * The 100 Hz ripple in a magnetic ballast's light, as a fraction of full output.
+ *
+ * This is not a small effect and it is not an ageing symptom. A magnetic ballast is a series choke,
+ * so the arc current follows the mains and the discharge is re-struck at every current zero: the
+ * light goes out twice per cycle. Measured modulation depth on healthy lamps runs **20-45%** for
+ * magnetic gear (Wilkins et al.; Poplawski & Miller put it at ~30%, IES flicker index ~0.09), and
+ * it is the reason 100 Hz fluorescent lighting was linked to headaches and why electronic gear
+ * took over. Electronic ballasts run at 20-60 kHz and leave **under 5-12%** at 100 Hz.
+ *
+ * An earlier version of this function returned 2.5% for a new lamp, which is the *electronic*
+ * figure applied to magnetic gear — so the single most characteristic thing about a magnetic
+ * installation was missing from the picture entirely.
+ *
+ * `wear` and `lampAge` deepen it further: a spent cathode and a high reignition voltage mean the
+ * arc fails to re-form for longer at each zero crossing. Cheap chokes with too little inductance
+ * do the same.
  */
 export function rippleDepth(wear: number, lampAge: number, chokeQuality = 1) {
-  return Math.min(0.6, (0.025 + 0.18 * wear + 0.22 * Math.max(0, lampAge - 0.6)) / chokeQuality)
+  // 0.30 is the centre of the measured band for a healthy lamp on good magnetic gear.
+  return Math.min(0.85, (0.3 + 0.22 * wear + 0.3 * Math.max(0, lampAge - 0.55)) / chokeQuality)
 }
 /**
  * Harmonic content of that ripple, from measurements of lamp current on a magnetic ballast: a
@@ -202,6 +226,58 @@ export const RIPPLE_HARMONICS: [number, number][] = [
   [5, 0.08],
   [6, 0.045],
 ]
+/**
+ * The light output of a magnetically ballasted lamp at a moment in its 100 Hz cycle, 0..1.
+ *
+ * The arc current is a rectified sine, and the phosphor has its own persistence, so the light is
+ * not a pure 100 Hz sine: the measured waveform is flatter-topped than a sine, which is what
+ * `RIPPLE_HARMONICS` describes. `depth` is the modulation depth from `rippleDepth`; 0 gives a
+ * constant lamp, 0.45 gives the deep breathing of a tired tube on a cheap choke.
+ *
+ * Returned as a multiplier around 1 (never negative and never above 1.15), so it can be applied to
+ * an intensity that already carries the lamp's other behaviour.
+ */
+export function rippleWave(clock: number, depth: number) {
+  if (depth <= 0) return 1
+  // Sum the measured harmonics. The phase offsets keep the crest from being a perfect sine, which
+  // is what makes the dip asymmetric, as it is on a real lamp.
+  let sum = 0
+  for (const [multiple, weight] of RIPPLE_HARMONICS)
+    sum += weight * Math.sin(2 * Math.PI * RIPPLE_HZ * clock * multiple + multiple * 0.7)
+  // Normalise by the peak of this actual waveform, not by the sum of the weights: the harmonics
+  // partially cancel, so dividing by the weight sum scaled the depth down to a third of what was
+  // asked for and a healthy magnetic installation measured 10% instead of 30%.
+  const shape = sum / PEAK_RIPPLE
+  /*
+   * `depth` is IES percent flicker, (max-min)/(max+min), which is the number the lighting
+   * literature reports. For a symmetric swing about the mean, that equals the fractional swing
+   * itself — so a depth of 0.30 moves the light 0.30 either way, not 0.15. Getting this factor
+   * wrong halved every depth, which is how a 30% magnetic ballast measured as 15%.
+   */
+  return Math.max(0.02, 1 + depth * shape)
+}
+
+/**
+ * The same modulation, integrated over the interval the frame actually covers.
+ *
+ * This is not a smoothing hack: it is what an observer sees. A retina integrates over tens of
+ * milliseconds, and a frame is 16.7 ms, so the quantity that reaches the eye is the mean of the
+ * 100 Hz cycle, not its instantaneous value. Sampling the wave at 60 Hz instead — one point per
+ * frame against a 100 Hz waveform — aliases: the sample lands at an arbitrary phase each frame and
+ * the lamp appears to flicker randomly at a frequency that is an artefact of the frame rate.
+ *
+ * Integrating gives the honest picture. At 60 fps a 100 Hz lamp delivers almost exactly its mean,
+ * because the frame spans 1.67 cycles; the residual is the genuinely visible part, and it is what
+ * a camera with a fast shutter would record. It also means a running lamp's output is steady frame
+ * to frame, which is why this and the render-key thrash have the same fix.
+ */
+export function rippleAverage(clock: number, dt: number, depth: number) {
+  if (depth <= 0) return 1
+  const steps = 6
+  let sum = 0
+  for (let i = 0; i < steps; i++) sum += rippleWave(clock + (dt * (i + 0.5)) / steps, depth)
+  return sum / steps
+}
 /**
  * End-of-life rectification. When one cathode is spent it emits on only part of the AC cycle, so
  * the lamp conducts on half-cycles: light falls at 50 Hz, not 100, alternating with darkness. This

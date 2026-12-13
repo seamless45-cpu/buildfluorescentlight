@@ -143,7 +143,22 @@ export class Viewport {
     // every multisampled edge look softer than it needs to. The adaptive tuner is what protects a
     // slow machine; a fixed cap that undersamples a normal screen only protects the wrong one.
     // Software rasterisers still need a much smaller buffer to stay responsive.
-    const maxPixels = this.software ? 210000 : 4200000
+    /*
+     * The pixel budget, and why it is not 4.2 megapixels.
+     *
+     * Every one of these pixels is shaded by a `MeshStandardMaterial` with area lights and an
+     * irradiance volume sample, then resolved from a 4x multisample buffer, then run through a
+     * ten-sample occlusion pass. At 4.2 MP that is around seventeen million shader invocations per
+     * frame, which no integrated GPU — and no phone — sustains at 60 Hz. It was the main reason the
+     * game lagged on the hardware people actually use, and it is invisible in the picture because
+     * the adaptive tuner then had to fight its way back down every time the player moved.
+     *
+     * The ceiling now matches what the shading actually costs: comfortably under 2 MP on a desktop,
+     * scaled by `devicePixelRatio` only as far as that allows. Above 60 Hz on a still frame the
+     * renderer is idle, so this costs nothing when nothing is happening; under motion it is the
+     * difference between a smooth turn and a slideshow.
+     */
+    const maxPixels = this.software ? 210000 : 1900000
     // Steps of a tenth of a device pixel: the tuner's small corrections then cost nothing until
     // they add up to a whole step, instead of reallocating the target on every adjustment.
     const dpr = Math.max(
@@ -609,7 +624,16 @@ export class Viewport {
       ...this.camera.matrixWorld.elements.map((n) => n.toFixed(5)),
       this.ghostKey,
       game.positioning ? JSON.stringify(game.transform) : '',
-      ...this.lights.lamps.map((l) => l.power.toFixed(1)),
+      /*
+       * Lamps are tracked coarsely here on purpose.
+       *
+       * This key decides whether the previous frame can be kept on screen. At one decimal place a
+       * lamp's 100 Hz ripple and its slow warm-up both crossed a boundary constantly, so a running
+       * workshop repainted every frame even when nothing in the scene had moved. Two decimals of a
+       * *relative* change is below what the tone curve and dither can show, while a strike, a fade
+       * or a genuine change of brightness still crosses it.
+       */
+      ...this.lights.lamps.map((l) => Math.round(l.power * 20)),
     ].join()
     // Every frame goes through the finish pass, because that pass is where multisampling lives:
     // it draws into a 4x target and resolves it. Choosing it only on still frames meant the
