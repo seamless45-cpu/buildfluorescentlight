@@ -1,6 +1,7 @@
 import {
   ballastAt,
   bySlot,
+  currentSku,
   fit,
   insert,
   judge,
@@ -40,6 +41,7 @@ export const defaults = {
   sensitivity: 1,
   fov: 64,
   shadows: true,
+  bloom: false,
   quality: 1,
   joystick: true,
   motion: true,
@@ -263,6 +265,14 @@ export class Session {
   }
   loadWorld(world: World) {
     this.save()
+    // A save from before the catalogue was rebranded names parts that no longer exist. Translate
+    // them first, on both the objects and everything fitted inside them, or the circuit cannot be
+    // solved. A part with no real equivalent is left for the world to report as unknown.
+    for (const o of world.objects) {
+      o.sku = currentSku(o.sku)
+      for (const p of o.parts) p.sku = currentSku(p.sku)
+    }
+    for (const p of world.stash) p.sku = currentSku(p.sku)
     this.w = world
     this.history = []
     this.resetTemporary()

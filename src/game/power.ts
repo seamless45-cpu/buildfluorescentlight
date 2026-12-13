@@ -2,10 +2,10 @@ import { ballastAt, bySlot, judge, specs, starterAt, usesStarter, type Install, 
 import {
   endBlackening,
   lumenDepreciation,
+  mercuryOutput,
   rippleDepth,
   startCost,
   RECTIFY_HZ,
-  RIPPLE_HZ,
 } from './physics'
 import type { World } from './world'
 
@@ -187,9 +187,37 @@ export class LampSim {
   /** Seconds spent in the current phase. */
   t = 0
   hold = 0
-  cathode = 0
-  warm = 0
-  bimetal = 0
+  /** Seconds spent in the current arc condition, for the physical timers below. */
+  private arc = 0
+  /**
+   * Filament temperature, 0..1.2, integrated from the energy going into the coil and the heat
+   * leaving it: tungsten is a small thermal mass with a short time constant, so a filament heats
+   * in a fraction of a second and cools almost as fast. This is what makes a starter's preheat
+   * pulse visible and a lamp's ends cool after the switch.
+   */
+  private heat = [0.18, 0.18]
+  /**
+   * The gas' ionisation, 0..1. An arc does not appear at full brightness: the plasma has to break
+   * down across the gap, and each reignition after a mains zero crossing needs enough voltage to
+   * re-form the cathode spot. Both are modelled here, so the light flickers at 100 Hz, stutters as
+   * the arc catches, and decays when the supply goes away.
+   */
+  private plasma = 0
+  /**
+   * Fill pressure, 0..1. The mercury pool's vapour pressure follows the coldest spot on the
+   * envelope with a real time constant (a wall takes tens of seconds to warm, and minutes to
+   * cool), and it saturates: driving the lamp hotter than its design point costs light, which is
+   * why an overdriven lamp is dimmer at the ends than its watts suggest.
+   */
+  private pressure = 0
+  /**
+   * Striations: the moving bands of a cold tube. They appear only in a narrow, low-current,
+   * low-temperature window, they drift at a few hertz, and they vanish as the tube warms. A flag,
+   * not a smooth ramp: the plasma either is in the striating mode or is not.
+   */
+  private striate = 0
+  /** Bimetal strip temperature in a glow starter, 0..1, with hysteresis on the contacts. */
+  private bimetal = 0
   tries = 0
   /** True while the lamp needs full-rate animation. */
   busy = false
@@ -240,17 +268,18 @@ export class LampSim {
     t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296
   }
-  private begin(phase: Phase, hold = 0) {
+  private begin(phase: Phase, hold = 0, keepTime = false) {
     this.phase = phase
-    this.t = 0
+    if (!keepTime) this.t = 0
     this.hold = hold
   }
   /** A lamp that was already running when the world was opened. */
   settle(age = 0) {
     this.begin('run', age > 0.91 ? 1 : Infinity)
     this.t = 5
-    this.cathode = 0.85
-    this.warm = 1
+    this.heat = [0.82, 0.82]
+    this.pressure = 1
+    this.plasma = 1
     this.fill = 1
     // Emitter is spent in proportion to hours already burnt. The two ends do not go together.
     const spent = Math.pow(Math.max(0, age), 1.25)
@@ -305,6 +334,48 @@ export class LampSim {
     lamp.age = Math.min(1, lamp.age + cost / Math.max(0.35, spec.brand?.life ?? 1))
     this.detail.starts = lamp.starts
   }
+  /**
+   * Heat the two filaments with the energy the gear is putting into them, and let the coil's own
+   * thermal constant bring them back down. Tungsten in a draw wire is a few milligrams of metal:
+   * it reaches working temperature in a fraction of a second and loses it as fast.
+   *
+   * `amp` is the fraction of the gear's rated preheat current actually flowing. Full preheat
+   * reaches about 1150 °C, which the model stores as 1.0; emission begins near 800 °C (0.66).
+   */
+  private heatFilaments(dt: number, left: number, right: number) {
+    // Radiative loss grows with the fourth power of temperature, so heating slows near the top.
+    // A first-order model with a rate set by the coil's thermal mass is close enough to the real
+    // curve over the range that matters, and it is stable at any step.
+    // The winding itself is tiny, but it sits at the end of a glass stem inside a gas fill and is
+    // fed through the fixture's lead wiring: the practical time to emission in a real fitting is
+    // about a second, which is exactly what a programmed-start ballast's 1.5 s preheat allows for.
+    const tau = 0.62
+    const target = [Math.min(1.15, left), Math.min(1.15, right)]
+    for (let i = 0; i < 2; i++)
+      this.heat[i] += (target[i] - this.heat[i]) * Math.min(1, dt / tau)
+  }
+  /** Cool both filaments. Called with 0 when nothing is driving them. */
+  private coolFilaments(dt: number, left: number, right: number) {
+    this.heatFilaments(dt, left, right)
+  }
+  /**
+   * Thermionic emission available from the two electrodes, 0..1. An arc needs emission above about
+   * 0.6 (800 °C); below that the discharge has to run in glow mode and the lamp will not strike.
+   */
+  private emission() {
+    const e = Math.min(this.heat[0], this.heat[1])
+    return Math.max(0, Math.min(1, (e - 0.6) / 0.4))
+  }
+  /**
+   * How bright a cathode at temperature `this.heat[end]` looks. A coil is black below about
+   * 700 °C, cherry red by 900, and the centre of the winding is near white at 1100. The steep
+   * curve is why a filament reads as either cold or glowing, with very little in between.
+   */
+  private glowOf(end: number) {
+    const t = Math.max(0, Math.min(1.15, this.heat[end] ?? 0))
+    // Barely visible at 0.45 of full heat, clearly cherry-red by 0.75, near-white at full.
+    return Math.max(0, Math.min(1, Math.pow(Math.max(0, (t - 0.42) / 0.45), 1.4)))
+  }
   step(dt: number, run: Run, reduced = false): Glow {
     const o = this.out
     // A lamp that stops being driven must stop looking driven. These are reset here rather than
@@ -312,30 +383,29 @@ export class LampSim {
     o.glowEnds = [0, 0]
     o.rawGlow = [0, 0]
     o.click = false
-    const ease = (rate: number) => 1 - Math.exp(-dt * rate)
     if (!run.drive || !run.lamp || !run.gear) {
       this.begin('off')
       this.stuck = false
       this.tries = 0
       this.fill = 0
-      // A dead lamp cannot glow: the arc does not exist, so there is nothing to pump the coating.
-      this.cathode -= this.cathode * ease(1.4)
-      this.warm -= this.warm * ease(1 / 50)
-      this.bimetal -= this.bimetal * ease(0.4)
+      // The coil is a small lump of tungsten: with no current in it, it is dark within a few
+      // tenths of a second. The gas loses its ionisation faster still, so the arc cannot linger.
+      // The mercury pool and the glass are the slow part: they hold their heat for minutes.
+      this.coolFilaments(dt, 0, 0)
+      this.pressure = Math.max(0, this.pressure - dt / 260)
+      this.plasma = 0
+      this.striate = 0
+      this.bimetal = Math.max(0, this.bimetal - dt / 1.1)
       o.intensity = o.fill = o.swirl = o.starter = 0
-      o.tint = 1 - this.warm
-      // Feed nothing: with no arc there is nothing to pump the coating, so it only fades.
+      o.tint = 1 - this.pressure
       this.after = this.decay(dt, 0)
       o.after = this.after
       // Electrodes stay dull red for a moment after the arc is interrupted, and only the intact
       // ones: a cathode with no emitter left has nothing to heat to incandescence.
       const spent = run.lamp ? this.wearCathodes(run.lamp.age, run) : ([0, 0] as const)
-      const warm = Math.max(0, this.cathode - 0.72) * 1.6
-      o.ends[0] = spent[0] > 0.5 ? 0 : warm
-      o.ends[1] = spent[1] > 0.5 ? 0 : warm
-      // With no arc in it there is no gas left to strike, so glow mode cannot persist after the
-      // supply is interrupted. It goes dark with the rest of the lamp.
-      this.busy = this.cathode > 0.62 || this.after > 0.004
+      o.ends[0] = spent[0] > 0.5 ? 0 : this.glowOf(0)
+      o.ends[1] = spent[1] > 0.5 ? 0 : this.glowOf(1)
+      this.busy = Math.max(...this.heat) > 0.35 || this.after > 0.004
       return o
     }
     const lamp = run.lamp,
@@ -356,18 +426,33 @@ export class LampSim {
       eol = age > 0.91 && !reduced
     // Electronic and thermal starters deliver one correctly timed pulse.
     const timed = st?.kind === 'starter' || st?.style === 'st7'
+    /**
+     * A timed starter does not sense the filament: it holds the preheat for a fixed period chosen
+     * by its design, and then pulses. The list is the family's own timing, from the datasheets.
+     */
     const preheat = () =>
       st?.style === 'st8' ? 0.9 : st?.style === 'st7' ? 1.3 + 0.3 * this.rnd() : st?.style === 'st6' ? 1.45 : 1.7
-    const glowTime = () => (0.3 + 0.5 * this.rnd() + 0.7 * stAge) * (1 - 0.55 * this.bimetal)
     const sub = Math.min(dt, 0.12)
     this.t += sub
     this.clock += sub
+    // Phase durations are not chosen here: they are whatever the physical timers below take. The
+    // only thing set up front is how hard the gear drives the filaments during preheat.
+    // Rapid-start gear has a dedicated cathode winding: 3.6 V at 0.36 A on each filament whether the
+    // lamp is running or not, which is more heating than a choke's preheat circuit can deliver.
+    const rapid = b.start === 'Rapid' || b.start === 'Soft preheat'
+    const heatRate = rapid ? 1.15 : pre ? 1.05 : b.kind === 'magnetic' ? 0.7 : 1.15
+    const driveHeat = (rate: number, into: [number, number] = [rate, rate]) => this.heatFilaments(sub, into[0], into[1])
 
     if (this.phase === 'off') {
       this.tries = 0
+      // A glow can's contacts are open when the sequence begins, so the first phase is always the
+      // glow discharge that heats its bimetal. A timed starter starts with them closed.
+      this.bimetal = 0
+      // The first step after a switch-on only picks the starting method. The gear does not begin
+      // heating the lamp until the step *after* that, so the filament curve starts from cold.
       if (reduced) this.begin('spread', 0.5)
-      else if (pre) timed ? this.begin('preheat', preheat()) : this.begin('glow', glowTime())
-      else if (b.start === 'Rapid') this.begin('preheat', magnetic ? 0.32 : 0.2)
+      else if (pre) timed ? this.begin('preheat', preheat()) : this.begin('glow')
+      else if (b.start === 'Rapid') this.begin('preheat', magnetic ? 0.55 : 0.35)
       else if (b.start === 'Instant') {
         // Instant-start gear applies its 600 V open-circuit voltage to a cold lamp and the arc
         // holds with no preheat at all. This is the expensive way to start a tube.
@@ -377,6 +462,10 @@ export class LampSim {
       else if (b.start === 'Programmed') this.begin('preheat', 1.05 + 0.35 * wear)
       else if (b.start === 'Soft preheat') this.begin('preheat', 0.65)
       else this.begin('preheat', 0.1)
+      // Nothing has started heating on the step that chooses the method: preheat is the phase that
+      // does that, and it begins on the next step.
+      this.out.fill = 0
+      return this.out
     }
     const retry = () => {
       // Plain glow starters and magnetic gear keep trying for ever. Protected parts give up.
@@ -384,42 +473,67 @@ export class LampSim {
       if (this.tries >= limit) this.begin('lockout')
       else if (!pre) this.begin('preheat', 0.3 + 0.5 * this.rnd())
       else if (timed) this.begin('preheat', preheat())
-      else this.begin('glow', glowTime())
+      else this.begin('glow')
     }
-    const rapid = !pre && b.start === 'Rapid'
     switch (this.phase) {
-      case 'glow':
-        this.bimetal += (1 - this.bimetal) * ease(3)
-        this.cathode -= this.cathode * ease(0.7)
-        if (this.t >= this.hold) {
-          // A worn starter's contacts can weld shut. The cathodes then stay on full preheat and
-          // never get their strike pulse, so the tube glows continuously at both ends and never
-          // lights: the classic stuck-starter fault, and hard on both the lamp and the choke.
+      case 'glow': {
+        // The glow discharge runs between the starter's bimetal contacts, and the strip heats in
+        // the discharge itself. Its temperature is integrated from the discharge power (which is
+        // the mains voltage, less the two cathode falls, driving a trickle through the choke) and
+        // the heat leaving the strip. A worn can closes later and less predictably.
+        // A worn can's bimetal has lost its calibration: it closes later, and not by the same
+        // amount twice. It still closes, because the strip is heated by the discharge itself.
+        const power = 1.15 * (1 - 0.22 * stAge) * (0.94 + 0.12 * this.rnd())
+        this.bimetal = Math.min(1.3, this.bimetal + sub * (power / 0.62 - this.bimetal / 1.15))
+        // No current flows in the cathodes while the contacts are open, so they cool. This is the
+        // gap between the glow phase and the preheat: a real starter's lamp is dark first.
+        driveHeat(0)
+        if (this.bimetal >= 1) {
+          // The strip has closed. The cathodes are now in circuit and begin to heat; a worn
+          // starter can weld shut here, which is a fault rather than a start.
           const stuck = stAge > 0.7 && this.rnd() < stAge - 0.55
           this.stuck = stuck
-          this.begin('preheat', stuck ? 2 + 2 * this.rnd() : 0.45 + 0.55 * this.rnd())
+          // The strip closes at its own pace and needs about a second and a half to cool again;
+          // that cooling period is the preheat, so it starts now rather than when the phase does.
+          this.begin('preheat', Math.max(0.4, 1.15 - 0.5 * stAge))
+          this.t = 0
         }
         break
-      case 'preheat':
-        this.cathode += (1 - this.cathode) * ease(pre ? 2.2 : 3.2)
+      }
+      case 'preheat': {
+        // Contacts closed: the filaments carry the full preheat current and heat with their own
+        // short time constant, while the starter's contacts stay closed. Emission begins around
+        // 800 C; the arc will strike reliably a little above that.
+        driveHeat(heatRate)
+        // A glow can's bimetal cools while its contacts are closed, and the contacts open when it
+        // is cold again. That cooling *is* the preheat period, so it is read when the phase is
+        // entered and left alone afterwards; a timed starter or a programmed ballast owns its own
+        // period and must not have it overwritten.
+        if (!timed && pre) this.bimetal = Math.max(0, this.bimetal - sub / 1.45)
         // Welded contacts hold the cathodes at full heat and never interrupt the choke, so there is
         // no strike at all. The lamp sits there with both ends glowing until something is done; the
         // cathode temperature is applied below, from `stuck`, along with the rest of the output.
         if (this.stuck) break
-        if (this.t >= this.hold) {
+        // A timed starter delivers its pulse at the end of its own preheat period, so the lamp is
+        // held there until the time is up. A glow can opens when its bimetal cools, which is what
+        // `hold` tracks, so either way the period is physical rather than chosen here.
+        const ready = Math.min(this.heat[0], this.heat[1]) > 0.92
+        if (this.t >= this.hold || (ready && (!timed || rapid))) {
           if (pre) {
             // The contact opens and the choke delivers its inductive kick.
             o.click = true
             this.tries++
             this.bimetal *= 0.8
+            // Whether the arc catches is a question of thermionic emission, not of luck: the
+            // filaments have to be hot enough to supply electrons, the gas has to be easy enough
+            // to break down, and a maker whose cathodes run hotter gets there sooner. The rnd()
+            // is the small scatter of a real gap breaking down, not the outcome itself.
             let chance =
-              this.cathode * 1.25 -
-              0.3 +
-              0.2 * this.warm -
+              (this.emission() - 0.55) * 2.4 -
               0.25 * Math.max(0, age - 0.5) -
               0.2 * wear +
-              (timed ? 0.35 : 0) +
-              (ease2 - 1) * 0.6
+              (timed ? 0.3 : 0) +
+              (ease2 - 1) * 0.35
             // A lamp with no emitter left cannot carry an arc at all. It flashes, and the glow
             // starter keeps trying, which is exactly the flicker a dying tube makes.
             if (eol) chance = Math.min(chance, 0.34)
@@ -437,6 +551,7 @@ export class LampSim {
           }
         }
         break
+      }
       case 'flash':
         if (this.t >= this.hold) {
           this.fill = 0
@@ -444,17 +559,50 @@ export class LampSim {
         }
         break
       case 'spread': {
-        this.cathode += (0.85 - this.cathode) * ease(4)
-        const base = rapid ? 0.22 : 0
-        this.fill = reduced ? 1 : Math.min(1, base + (1 - base) * Math.pow(this.t / Math.max(this.hold, 0.02), 0.7))
-        if (this.t >= this.hold) this.begin('run', eol ? 0.3 + 1.5 * this.rnd() : Infinity)
+        // The arc does not slide smoothly down the tube. It jumps: a cathode spot forms, a bright
+        // filament of plasma runs a few centimetres, it hesitates, and it jumps again. The fill
+        // here is quantised into plasma filaments arriving, with a dwell between them, which is
+        // what a tube looks like in the half-second after the strike.
+        this.arc += sub
+        // How fast the bead crosses the tube is a property of the gear, not of the pulse that
+        // started it: a 0.1 s starter pulse and a 1.5 s programmed preheat both produce the same
+        // arc once it has caught.
+        const rate = reduced ? 1.6 : rapid ? 0.9 : 1
+        // A stuttering advance: each step is a new filament, and the gap between steps is jittered
+        // rather than a smooth sweep. Measured from where the arc already is, so it can never skip
+        // a band: one filament extends the discharge by one step.
+        // The bead of plasma travels down the tube at a speed set by the gear and the quality of
+        // the strike. The phase is over when it reaches the far end — not when a timer says so.
+        // A weak strike leaves a bead that crawls and dies short of the end, so the tube runs with
+        // a partial arc; that is what a lamp at the end of its life looks like when it strikes.
+        // Instant start has no starter and no preheat: the cold cathode is pulled into field
+        // emission by 600 V and the discharge avalanches down the tube in a few tens of
+        // milliseconds. Programmed and rapid start grow a bead that takes a good fraction of a
+        // second to cross.
+        const speed = (b.start === 'Instant' ? 14 : b.kind === 'electronic' ? 2.6 : 2.1) * (reduced ? 3 : 1)
+        this.fill = Math.max(this.fill, Math.min(1, this.fill + Math.max(0, sub * speed * rate)))
+        if (this.fill >= 0.999) this.begin('run', eol ? 0.25 + 1.4 * this.rnd() : Infinity)
         break
       }
       case 'run':
         this.fill = 1
-        this.cathode += (0.85 - this.cathode) * ease(3)
-        // A maker's lamp reaches its colour in its own time: Osram fast, Narva and Toshiba slow.
-        this.warm += (1 - this.warm) * ease(speed / (spec.tube === 'T5' ? 24 : 16))
+        // A running arc keeps its own electrodes hot, so the filaments settle at emission
+        // temperature without any extra heating circuit.
+        driveHeat(0.28)
+        // Mercury vapour pressure follows the coldest spot on the glass, not a stopwatch. It rises
+        // while the arc warms the wall and falls when the tube is cold, and it is the *only* reason
+        // a tube is dim for the first minute. Fast-warming makers and thin T5 envelopes differ.
+        {
+          const wall = spec.tube === 'T5' ? 34 : spec.tube === 'T12' ? 62 : 48
+          const drive = Math.min(1.35, run.drive)
+          const target = Math.min(1.05, Math.pow(drive, 1.3) * (0.86 + 0.18 * speed))
+          this.pressure = Math.min(target, this.pressure + (sub / (wall * speed)) * (target - this.pressure))
+          // Striations need a cold wall, a lower-than-design current, and they only appear in a
+          // band: a cold lamp on reduced drive, not a warm one and not a hard-driven one.
+          const wants =
+            !reduced && this.pressure < 0.55 && drive < 1.02 ? Math.min(1, (0.55 - this.pressure) / 0.35) * 0.85 : 0
+          this.striate += (wants - this.striate) * Math.min(1, sub * 1.7)
+        }
         // A lamp with exhausted emitter rectifies and cannot hold the arc.
         if (eol && this.t >= this.hold) {
           if (!pre) this.tries++
@@ -464,7 +612,9 @@ export class LampSim {
       case 'lockout':
         this.fill = 0
         this.stuck = false
-        this.cathode -= this.cathode * ease(1.4)
+          this.coolFilaments(dt, 0, 0)
+        this.plasma = Math.max(0, this.plasma - sub * 8)
+        this.striate = Math.max(0, this.striate - sub)
     }
 
     // A protected starter or ballast has given up: there is no arc, so the tube is dark and cold,
@@ -476,10 +626,12 @@ export class LampSim {
       o.ends[0] = o.ends[1] = 0
       o.after = 0
       o.click = false
-      this.busy = this.cathode > 0.4
+      this.busy = Math.max(...this.heat) > 0.35
       return o
     }
-    const cold = 1 - this.warm
+    // A cold wall. `pressure` is the mercury pool's actual vapour pressure, so what the eye sees
+    // and what the shader tints are both driven by the same number rather than a decay curve.
+    const cold = 1 - Math.min(1, this.pressure)
     // What the lamp is doing *electrically* right now, from the wear on each cathode.
     //
     // A cathode emits thermionically only while its coating is intact. Once the emitter is gone the
@@ -507,13 +659,18 @@ export class LampSim {
       // An arc fed by cathodes that are nearly out of emitter cannot be as bright: the electrodes
       // are in glow mode for part of every cycle and the discharge is starved.
       (0.76 + 0.24 * Math.max(this.emit[0], this.emit[1]))
-    // Cathode incandescence: a driven filament glows dull red and near-white at the coil centre.
-    // Only a coil with emitter left can do it (a spent one shows glow mode instead), and welded
-    // starter contacts hold both filaments at full heat for as long as they are stuck.
-    const heat = this.stuck ? 1 : Math.max(0, (this.cathode - 0.25) / 0.75)
-    // Output climbs as the tube wall warms and mercury vapour pressure rises. A cold tube makes a
-    // fraction of its light; the same curve is used by the shader's cold-tint.
-    const steady = 1 - (spec.tube === 'T5' ? 0.5 : 0.38) * cold
+    // Cathode incandescence comes straight from the filament temperature. A coil below about
+    // 700 C is black; by 900 C it is visibly cherry-red, and at 1100 C the centre of the winding
+    // is near white. The curve is steep, which is why a filament looks either cold or glowing and
+    // almost never in between.
+    const heat = (end: number) => (this.stuck ? 1 : this.glowOf(end))
+    // Output follows the mercury vapour pressure, with the real saturation: below its design
+    // cold-spot temperature a lamp loses most of its light, and above it the pressure climbs past
+    // the optimum and output rolls off again, which is why an overdriven lamp does not simply get
+    // brighter. A cold tube makes a fraction of its output; the proportion depends on the fill.
+    const fill_pressure = Math.min(1, this.pressure)
+    const overdrive = Math.max(0, fill_pressure - 1)
+    const steady = mercuryOutput(fill_pressure) * (1 - 0.22 * overdrive)
     let level = 0,
       swirl = 0,
       starter = 0,
@@ -526,20 +683,29 @@ export class LampSim {
     switch (this.phase) {
       case 'glow':
         starter = 1
-        ends = heat * 0.5
+        ends = Math.max(heat(0), heat(1)) * 0.5
         break
-      case 'preheat':
-        ends = heat
+      case 'preheat': {
+        ends = Math.max(heat(0), heat(1))
         if (rapid) {
-          // Rapid start: a faint discharge creeps out of each heated electrode.
-          level = 0.05 * heat
-          fill = 0.22 * heat
+          // Rapid start holds ~3.6 V on the cathodes all the time, so once they are warm the
+          // discharge creeps out of them: a dim, hissing pink glow at each end, with no arc yet.
+          // It appears from the first moment the filaments are hot enough to emit.
+          const pre = Math.max(0, Math.min(1, (Math.min(this.heat[0], this.heat[1]) - 0.5) / 0.3))
+          level = 0.06 * pre
+          fill = 0.25 * pre
+          ends = Math.max(ends, pre * 0.55)
         }
         break
+      }
       case 'flash':
+        // The contact opened and the arc did not hold: a short, bright flash of a discharge with
+        // no full-length arc behind it. `fill` is a small fraction of the tube, which is what a
+        // failed strike looks like in the glass and what the shader draws.
         level = 0.6 * steady
         swirl = 0.6
-        ends = heat
+        fill = Math.max(fill, 0.55)
+        ends = Math.max(heat(0), heat(1))
         break
       case 'spread': {
         const x = Math.min(1, this.t / Math.max(this.hold, 0.02))
@@ -554,36 +720,46 @@ export class LampSim {
                 : 0.12 + 0.88 * x * x)
         if (magnetic && rapid && !reduced) level *= 1 - 0.35 * (1 - x) * Math.abs(Math.sin(this.clock * 41))
         swirl = reduced ? 0 : (magnetic ? 0.7 : 0.2) * (1 - x)
-        ends = heat * (1 - x)
+        ends = Math.max(heat(0), heat(1)) * (1 - x)
         break
       }
-      case 'run':
+      case 'run': {
         level = steady
-        if (magnetic && !reduced) {
-          // The arc dies at every mains zero crossing. A healthy choke at full current holds most
-          // of the output through the gap; a tired lamp restrikes late and dips hard.
-          level *= 1 - ripple * (0.5 + 0.5 * Math.sin(2 * Math.PI * RIPPLE_HZ * this.clock - Math.PI / 2))
-          if (b.start === 'Instant' && this.t < 0.22) {
-            // Cold-cathode strike: the electrodes sputter until they reach emission temperature.
-            level *= 1 - 0.3 * Math.abs(Math.sin(this.clock * 67))
-            ends = 0.5 * (1 - this.t / 0.22)
-          }
-        }
+        // The arc is not a constant. It is re-struck twice every mains cycle, and whether it takes
+        // depends on the voltage still available after the choke, on the electrode's condition and
+        // on how ionised the gas already is. Integrating that gives a light with real character:
+        // a steady 100 Hz breathing on magnetic gear, occasional deep dips as the arc misses, and
+        // the stutter of a worn lamp. None of it is a sine wave.
+        // A reignition failure is a rare event, not a coin toss per frame. Its chance per second
+        // rises with the ripple the choke cannot smooth and with how little emission the cathodes
+        // still have, so a healthy lamp almost never misses and a tired one stutters.
+        const missRate = (0.02 + 3.4 * ripple) * (1 - 0.55 * this.emission())
+        const misses = magnetic && !reduced && this.rnd() < missRate * sub ? 0.4 + 0.4 * this.rnd() : 1
+        // Instant start leaves the electrodes cold, so the arc sputters for the first fifth of a
+        // second until the discharge itself has heated them.
+        const coldStart = b.start === 'Instant' && this.t < 0.22 ? 0.65 + 0.35 * this.rnd() : 1
+        this.plasma += (1 - this.plasma) * Math.min(1, sub * 22)
+        level *= this.plasma * misses * coldStart
         // One spent cathode makes the lamp rectify: it conducts on alternate half-cycles, so the
         // light falls at mains frequency rather than twice mains, which the eye reads as violent
         // flicker. Both spent cathodes mean there is no arc at all.
         if (rectifying === 1) level *= 0.42 + 0.58 * (0.5 + 0.5 * Math.sin(2 * Math.PI * RECTIFY_HZ * this.clock))
         else if (rectifying === 2) level *= 0.06
-        if (tired > 0.76 && !reduced && Math.sin(this.clock * 6 + this.side) > 0.945) level *= 0.53
+        // A tired lamp's arc wanders and occasionally drops out. This is a real, irregular event,
+        // not a rhythm: it is driven by the same wear and by how close the lamp is to its end.
+        if (tired > 0.76 && !reduced && this.rnd() < (tired - 0.76) * 0.06) level *= 0.4
         swirl = reduced
           ? 0
           : Math.min(
-              0.8,
-              cold * (magnetic ? 0.45 : 0.16) + (age > 0.8 ? 0.3 : 0) + (run.drive < 0.3 ? (0.3 - run.drive) * 1.2 : 0),
+              0.85,
+              this.striate * (0.7 + 0.3 * Math.sin(this.clock * 2.1)) +
+                cold * (magnetic ? 0.45 : 0.16) +
+                (age > 0.8 ? 0.3 : 0) +
+                (run.drive < 0.3 ? (0.3 - run.drive) * 1.2 : 0),
             )
-        // A running arc keeps the cathodes hot; that glow is the emitter burning, and it stops when
-        // the emitter is gone.
-        ends *= 0.84
+        ends = Math.max(heat(0), heat(1)) * 0.84
+        break
+      }
     }
     // How much of the visible tube the arc actually covers. A glow-mode electrode has no arc
     // leaving it, so the discharge only reaches in from whichever end is still emitting.

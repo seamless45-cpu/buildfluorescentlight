@@ -603,6 +603,9 @@ export class Viewport {
       this.shadow,
       this.camera.fov,
       this.lights.exposure.toFixed(2),
+      // Bloom changes the picture without changing anything the scene reports, so it has to be
+      // part of the key or toggling it on a still frame would not repaint.
+      game.settings.bloom ? 'b' : '-',
       ...this.camera.matrixWorld.elements.map((n) => n.toFixed(5)),
       this.ghostKey,
       game.positioning ? JSON.stringify(game.transform) : '',
@@ -611,9 +614,10 @@ export class Viewport {
     // Every frame goes through the finish pass, because that pass is where multisampling lives:
     // it draws into a 4x target and resolves it. Choosing it only on still frames meant the
     // jagged, un-antialiased picture was the one you saw whenever anything moved.
-    // What varies is how much of the pass runs. Occlusion and bloom are per-pixel work for a
-    // machine that can afford them, on a still, full-quality frame; motion and software
-    // rasterisers get the cheap variant, which keeps the multisample resolve and tone curve.
+    // What varies is how much of the pass runs. Occlusion is per-pixel work for a machine that can
+    // afford it, on a still, full-quality frame; motion and software rasterisers get the cheap
+    // variant, which keeps the multisample resolve and tone curve. Bloom is separate again: it is
+    // the player's choice in Settings, not a quality level.
     const cheap =
       this.software ||
       !game.ready ||
@@ -630,7 +634,7 @@ export class Viewport {
     this.lastDraw = animated ? '' : look
     this.motesAt = time
     const started = performance.now()
-    this.finish.draw(this.renderer, this.scene, this.camera, cheap)
+    this.finish.draw(this.renderer, this.scene, this.camera, cheap, game.settings.bloom)
     this.renderCost = performance.now() - started
     this.painted = true
     // Only back-to-back repaints say how fast this machine draws; gaps after an idle pause do not.
@@ -644,7 +648,7 @@ export class Viewport {
       if (!this.compiled) {
         this.compiled = true
         this.finish.prepare(this.renderer, this.scene, this.camera)
-        this.finish.draw(this.renderer, this.scene, this.camera)
+        this.finish.draw(this.renderer, this.scene, this.camera, false, game.settings.bloom)
       }
       game.ready = true
       game.notify()

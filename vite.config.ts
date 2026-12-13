@@ -18,6 +18,9 @@ export default defineConfig({
     outDir: "../dist",
     emptyOutDir: true,
   },
+  // The sandbox preview proxies the dev server under its own hostname, which Vite otherwise
+  // rejects. This only affects `vite dev`; the built page is a single static file.
+  server: { allowedHosts: ['.e2b.app'] },
   plugins: [react(), tailwindcss(), viteSingleFile()],
   resolve: {
     alias: {

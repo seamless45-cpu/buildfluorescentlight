@@ -1,3 +1,5 @@
+import { ballastLines, holderLines, makers, starterLines, tubeLines } from './components'
+
 export const groups = {
   fixture: 'Fixtures',
   tube: 'Tubes',
@@ -43,92 +45,49 @@ export interface Brand {
   /** A note shown in the inspector. */
   note: string
 }
-export const brands: Record<string, Brand> = {
-  Lumen: {
-    make: 'Lumen',
-    range: ['T8', 'T5', 'T12'],
-    arc: 1,
-    light: 1,
-    life: 1,
-    strike: 1,
-    warm: 1,
-    bias: 1,
-    code: 'LX',
-    note: 'General-purpose triphosphor, the reference lamp',
-  },
-  Philips: {
-    make: 'Philips',
-    range: ['T8', 'T5', 'T12'],
-    arc: 0.97,
-    light: 1.06,
-    life: 1.15,
-    strike: 1.05,
-    warm: 0.95,
-    bias: 0.9,
-    code: 'TL-D',
-    note: 'High-efficacy triphosphor, long life, clean ends',
-  },
-  Osram: {
-    make: 'Osram',
-    range: ['T8', 'T5'],
-    arc: 1.03,
-    light: 1.02,
-    life: 1.1,
-    strike: 0.94,
-    warm: 0.9,
-    bias: 1.05,
-    code: 'LUMILUX',
-    note: 'Runs cooler and warms up fast, blackens a little sooner',
-  },
-  Toshiba: {
-    make: 'Toshiba',
-    range: ['T8', 'T12'],
-    arc: 1.0,
-    light: 0.99,
-    life: 1.25,
-    strike: 0.97,
-    warm: 1.1,
-    bias: 0.85,
-    code: 'FL',
-    note: 'Slow to warm, very slow to wear out',
-  },
-  Sylvania: {
-    make: 'Sylvania',
-    range: ['T8', 'T12'],
-    arc: 0.99,
-    light: 0.97,
-    life: 0.92,
-    strike: 1.12,
-    warm: 1.15,
-    bias: 1.15,
-    code: 'OCTRON',
-    note: 'Starts easily, wears visibly at the ends',
-  },
-  General: {
-    make: 'General Electric',
-    range: ['T8', 'T12'],
-    arc: 1.04,
-    light: 0.95,
-    life: 0.88,
-    strike: 1,
-    warm: 1.05,
-    bias: 1.1,
-    code: 'F',
-    note: 'Classic halophosphate workhorse, cheap and short-lived',
-  },
-  Narva: {
-    make: 'Narva',
-    range: ['T8', 'T12'],
-    arc: 0.95,
-    light: 0.94,
-    life: 1.2,
-    strike: 0.9,
-    warm: 1.2,
-    bias: 0.95,
-    code: 'LS',
-    note: 'Cold-weather lamp, hard to start but lasts',
-  },
+/**
+ * The lamp makers, keyed as the rest of the game expects. `components.ts` holds the real product
+ * lines; this is the flattened engineering signature of each maker, which is what the simulation
+ * reads when it needs to know how a particular brand's cathode behaves.
+ */
+export const brands: Record<string, Brand> = Object.fromEntries(
+  makers.map((m) => [
+    m.key,
+    {
+      make: m.make,
+      range: (['T8', 'T5', 'T12'] as Tube[]).filter((t) => m.range.includes('tube') || t === 'T8'),
+      arc: m.arc,
+      light: m.light,
+      life: m.life,
+      strike: m.strike,
+      warm: m.warm,
+      bias: m.bias,
+      code: m.code,
+      note: m.note,
+    },
+  ]),
+)
+
+/** The real part behind a catalog entry, for the shop and the field guide to print. */
+export interface Lineage {
+  /** The maker's product family: "TL-D Super 80", "QUICKTRONIC", "S10". */
+  family: string
+  /** Rated life in hours, and the starts it is rated at, for tubes. */
+  hours?: number
+  starts?: number
+  /** Lumen maintenance at 2 000 h, for tubes. */
+  maintain?: number
+  /** Losses in the ballast itself, for ballasts. */
+  loss?: number
+  /** Starter closing time and failed-strike limit, for starters. */
+  close?: number
+  limit?: number
+  /** Rated current of a holder or block, amps. */
+  amps?: number
+  /** Contact resistance as a fraction of the ballast impedance. */
+  ohm?: number
 }
+
 export interface Spec {
   sku: string
   kind: Kind
@@ -172,6 +131,8 @@ export interface Spec {
   builtFor?: { tube: Tube; ft: number; watts: number }
   /** Which brand family this part belongs to, for filtering. */
   brandKey?: string
+  /** The real product this entry represents, and its published figures. */
+  lineage?: Lineage
 }
 
 export interface Part {
@@ -224,44 +185,6 @@ export const profiles: Record<Tube, Record<number, [number, number]>> = {
   T12: { 2: [0.59, 20], 4: [1.2, 40], 5: [1.5, 65], 8: [2.37, 100] },
 }
 export const length = (s: Spec) => profiles[s.tube!][s.ft!][0]
-export const temperatures = [
-  ['Cool white', '4000K', '#ebf4ff', '840'],
-  ['Warm white', '3000K', '#ffcc91', '830'],
-  ['Neutral white', '3500K', '#ffe6be', '835'],
-  ['Daylight', '6500K', '#c1deff', '865'],
-  ['Rose', 'Pink', '#ff72b1', '015'],
-  ['Arctic blue', 'Blue', '#5d89ff', '018'],
-  ['Mint', 'Green', '#55ffa0', '017'],
-]
-for (const type of ['T8', 'T5', 'T12'] as Tube[]) {
-  for (const ft of [4, 2, 5, 8]) {
-    if (!profiles[type][ft]) continue
-    const watts = profiles[type][ft][1]
-    temperatures.forEach(([name, tint, color, code], i) => {
-      const options = i > 3 ? ['Specialty'] : type === 'T5' ? ['Triphosphor'] : ['Triphosphor', 'Halophosphate']
-      options.forEach((phosphor, k) =>
-        add(
-          `${type}-${ft}-${i}-${k}`,
-          'tube',
-          `${type} ${name}`,
-          `F${watts}${type}/${k ? '6' + code.slice(1) : code}`,
-          type,
-          i,
-          {
-            tube: type,
-            ft,
-            watts,
-            tint,
-            color,
-            phosphor,
-            internal: true,
-          },
-        ),
-      )
-    })
-  }
-}
-
 // A profile controls the metalwork, in addition to the lamp pitch and the optical stack.
 const fixtures: [string, string, number, number, Tube, number, boolean?][] = [
   ['Twin batten', 'twin', 2, 4, 'T8', 0.153],
@@ -304,40 +227,6 @@ fixtures.forEach(([name, style, lamps, ft, tube, width, cover], i) => {
     cover,
     internal: true,
     watts: profiles[tube][ft][1],
-  })
-})
-
-const ballastTypes: [string, string, string, number, number, Tube, boolean?][] = [
-  ['Magnetic choke', 'choke', 'Preheat', 1, 4, 'T8'],
-  ['Copper wound', 'copper', 'Preheat', 1, 4, 'T8'],
-  ['Iron core', 'iron', 'Preheat', 1, 4, 'T12'],
-  ['Compact preheat', 'compact', 'Preheat', 1, 2, 'T8'],
-  ['Rapid-start magnetic', 'rapid', 'Rapid', 2, 4, 'T12'],
-  ['Instant-start magnetic', 'instant', 'Instant', 1, 8, 'T12'],
-  ['High power factor', 'hpf', 'Preheat', 1, 5, 'T8'],
-  ['Single-lamp magnetic', 'one', 'Preheat', 1, 5, 'T12'],
-  ['Twin-lamp magnetic', 'two', 'Preheat', 2, 4, 'T8'],
-  ['Instant-start electronic', 'ei', 'Instant', 1, 4, 'T8'],
-  ['Rapid-start electronic', 'er', 'Rapid', 2, 4, 'T8'],
-  ['Programmed-start', 'ep', 'Programmed', 1, 4, 'T5'],
-  ['Electronic preheat', 'eh', 'Soft preheat', 1, 2, 'T8'],
-  ['Dimmable electronic', 'ed', 'Programmed', 2, 4, 'T8', true],
-  ['Multi-lamp electronic', 'em', 'Instant', 4, 4, 'T8'],
-  ['High frequency', 'ef', 'High frequency', 1, 5, 'T5'],
-  ['Single-lamp dimmable', 'es', 'Rapid', 1, 4, 'T8', true],
-]
-ballastTypes.forEach(([name, style, start, lamps, ft, tube, dim], i) => {
-  const watts = profiles[tube][ft][1],
-    elec = i >= 9
-  add(style, elec ? 'electronic' : 'magnetic', name, `${elec ? 'HF' : 'EC'}${i + 11}-${lamps}${watts}`, style, i, {
-    tube,
-    ft,
-    lamps,
-    watts,
-    start,
-    dim,
-    internal: true,
-    make: ['Lumen', 'Solen', 'Kern'][i % 3],
   })
 })
 
@@ -419,18 +308,6 @@ export const isBuilding = (s: Spec) => s.kind === 'structure' || s.kind === 'fur
 export const isNode = (s: Spec) => ['power', 'fixture', 'junction', 'switch', 'dimmer'].includes(s.kind)
 export const usesStarter = (s: Spec) => s.kind === 'magnetic' && s.start === 'Preheat'
 
-const starters: [string, Kind, number, number, string, string][] = [
-  ['Glow-bottle starter', 'glow', 4, 65, '#fafaf2', 'GS-10'],
-  ['Cylindrical starter', 'glow', 4, 22, '#e3dcc1', 'ST-2'],
-  ['Replaceable glow', 'glow', 30, 125, '#c5dbe2', 'L-16'],
-  ['Safety starter', 'safety', 18, 65, '#e06137', 'SX-65'],
-  ['Safety cutout XL', 'safety', 35, 125, '#dfbb3b', 'SX-12'],
-  ['Electronic starter', 'starter', 18, 58, '#4889d3', 'ES-58'],
-  ['Universal electronic', 'starter', 4, 125, '#308977', 'UNI-12'],
-]
-starters.forEach(([name, kind, minW, watts, color, model], i) =>
-  add('st' + i, kind, name, model, 'st' + i, i, { watts, minW, color, internal: true, make: i % 2 ? 'Kern' : 'Lumen' }),
-)
 const controls: [string, number][] = [
   ['Single-gang', 1],
   ['Double-gang', 2],
@@ -474,7 +351,7 @@ const supplies: [string, Kind, string?, string?, number?][] = [
   ['Mounting plate', 'mount', 'plate'],
   ['Suspension bracket', 'mount', 'hanger'],
   ['Lamp holder', 'hardware', 'socket'],
-  ['Terminal enclosure', 'hardware', 'block'],
+  ['Terminal block', 'hardware', 'block'],
   ['Reflector', 'hardware', 'reflect'],
   ['Protective cover', 'hardware', 'cover'],
   ['Mounting bracket', 'hardware', 'bracket'],
@@ -520,44 +397,6 @@ building.forEach(([name, style, size, kind], i) =>
 )
 
 // Expansion range. Registered after the original catalog so existing saves keep their SKUs.
-const moreTints: [string, string, string, string, boolean][] = [
-  ['Extra warm', '2700K', '#ffb86b', '827', false],
-  ['Bright white', '5000K', '#f4f6ff', '850', false],
-  ['Sky white', '8000K', '#b5d2ff', '880', false],
-  ['Blacklight', 'UV-A', '#5b2dff', 'BLB', true],
-  ['Red', 'Red', '#ff3b30', 'R60', true],
-  ['Amber', 'Yellow', '#ffc233', 'Y62', true],
-  ['Grow light', 'Plant', '#ff5fd0', 'GRO', true],
-  ['Actinic', 'Actinic', '#4b6bff', 'A03', true],
-]
-for (const type of ['T8', 'T5', 'T12'] as Tube[]) {
-  for (const ft of [4, 2, 5, 8]) {
-    if (!profiles[type][ft]) continue
-    const watts = profiles[type][ft][1]
-    moreTints.forEach(([name, tint, color, code, special], j) => {
-      const options = special ? ['Specialty'] : type === 'T5' ? ['Triphosphor'] : ['Triphosphor', 'Halophosphate']
-      options.forEach((phosphor, k) =>
-        add(
-          `${type}-${ft}-${7 + j}-${k}`,
-          'tube',
-          `${type} ${name}`,
-          `F${watts}${type}/${k ? '6' + code.slice(1) : code}`,
-          type,
-          7 + j,
-          {
-            tube: type,
-            ft,
-            watts,
-            tint,
-            color,
-            phosphor,
-            internal: true,
-          },
-        ),
-      )
-    })
-  }
-}
 const moreFixtures: [string, string, number, number, Tube, number, boolean?][] = [
   ['Hanging shop light', 'shoplight', 2, 4, 'T8', 0.23],
   ['Wire-guard striplight', 'caged', 2, 4, 'T8', 0.17, true],
@@ -579,46 +418,6 @@ moreFixtures.forEach(([name, style, lamps, ft, tube, width, cover], i) =>
     cover,
     internal: true,
     watts: profiles[tube][ft][1],
-  }),
-)
-// The last number selects the shared housing proportions; each series adds its own hardware.
-const moreBallasts: [string, string, Kind, string, number, number, Tube, number, boolean?][] = [
-  ['Potted reactor ballast', 'potted', 'magnetic', 'Preheat', 1, 4, 'T12', 1],
-  ['Lead-lag twin ballast', 'leadlag', 'magnetic', 'Preheat', 2, 4, 'T8', 8],
-  ['Trigger-start ballast', 'trigger', 'magnetic', 'Rapid', 1, 2, 'T12', 3],
-  ['Cold-weather rapid start', 'coldrs', 'magnetic', 'Rapid', 2, 8, 'T12', 5],
-  ['Step-dim electronic', 'estep', 'electronic', 'Programmed', 2, 4, 'T8', 13, true],
-  ['Compact T5 electronic', 'ecomp', 'electronic', 'Programmed', 2, 4, 'T5', 12],
-  ['Three-lamp instant start', 'ewide', 'electronic', 'Instant', 3, 4, 'T8', 10],
-  ['Four-lamp programmed start', 'eqp', 'electronic', 'Programmed', 4, 4, 'T5', 14],
-  ['Six-lamp high-bay electronic', 'e6', 'electronic', 'Instant', 6, 4, 'T5', 15],
-]
-moreBallasts.forEach(([name, sku, kind, start, lamps, ft, tube, variant, dim], i) => {
-  const watts = profiles[tube][ft][1]
-  add(sku, kind, name, `${kind === 'electronic' ? 'HX' : 'EM'}${40 + i}-${lamps}${watts}`, sku, variant, {
-    tube,
-    ft,
-    lamps,
-    watts,
-    start,
-    dim,
-    internal: true,
-    make: ['Kern', 'Lumen', 'Solen'][i % 3],
-  })
-})
-const moreStarters: [string, Kind, number, number, string, string, number][] = [
-  ['Thermal switch starter', 'glow', 15, 65, '#8d6e4a', 'TS-4', 4],
-  ['Fast-pulse electronic', 'starter', 14, 80, '#c23b6a', 'EP-80', 5],
-  ['Resettable safety starter', 'safety', 4, 80, '#2f6fa3', 'SR-80', 3],
-  ['High-wattage glow starter', 'glow', 70, 125, '#d9d2bd', 'GS-125', 4],
-]
-moreStarters.forEach(([name, kind, minW, watts, color, model, variant], i) =>
-  add('st' + (7 + i), kind, name, model, 'st' + (7 + i), variant, {
-    watts,
-    minW,
-    color,
-    internal: true,
-    make: i % 2 ? 'Lumen' : 'Kern',
   }),
 )
 const moreControls: [string, Kind, number][] = [
@@ -659,75 +458,196 @@ moreBuilding.forEach(([name, style, size, kind], i) =>
   add(style, kind || 'structure', name, `B-${50 + i}`, style, 50 + i, { size }),
 )
 
-// Branded tube lines. The same lamp sizes and colours, but each maker's own engineering: arc
-// current, efficiency, life, how easily it strikes and how readily it blackens at the ends. The
-// plain series above stays as the unbranded reference, so existing saves keep their SKUs and a
-// brand lamp is only ever an addition.
-const brandColours: [string, string, string][] = [
-  ['Warm white', '#ffcc91', '830'],
-  ['Cool white', '#ebf4ff', '840'],
-  ['Neutral white', '#ffe6be', '835'],
-  ['Daylight', '#c1deff', '865'],
-  ['Bright white', '#f4f6ff', '850'],
-]
-for (const [key, brand] of Object.entries(brands)) {
-  if (key === 'Lumen') continue
-  for (const tube of brand.range) {
-    for (const ft of [2, 4, 5, 8]) {
-      if (!profiles[tube][ft]) continue
-      const watts = profiles[tube][ft][1]
-      brandColours.forEach(([name, color, code], i) => {
-        const sku = `${brand.code}-${tube}-${ft}-${i}`.toLowerCase().replace(/[^a-z0-9-]/g, '')
-        add(sku, 'tube', `${brand.make} ${tube} ${name}`, `${brand.code}${watts}W/${code}`, tube, 20 + i, {
-          tube,
-          ft,
-          watts,
-          tint: name,
-          color,
-          phosphor: 'Triphosphor',
-          internal: true,
-          make: brand.make,
-          brand,
-          brandKey: key,
-        })
+// The tube lines. Each one is a real family from a real maker: a length, a colour and a coating.
+// The shop builds one part per combination, because that is how a lamp is ordered: nobody buys "a
+// 4 ft triphosphor", they buy a TL-D 840.
+const brandColourIndex = ['Warm white', 'Cool white', 'Neutral white', 'Daylight', 'Bright white']
+for (const line of tubeLines) {
+  const brand = brands[line.maker]
+  for (const [tube, ft] of line.sizes) {
+    if (!profiles[tube][ft]) continue
+    const watts = profiles[tube][ft][1]
+    for (const [name, color, code] of line.colours) {
+      const variant = Math.max(0, brandColourIndex.indexOf(name))
+      // The printed code is the maker's own: TL-D 36W/840, LUMILUX 36W/840, F40T12/CW.
+      const printed =
+        tube === 'T12' && line.phosphor === 'Halophosphate'
+          ? `F${Math.round(watts * 1.0)}${tube}/${code}`
+          : `${line.family.split(' ')[0] === 'TL-D' ? 'TL-D' : brand.code === 'F' ? 'F' : brand.code}${watts}W/${code}`
+      const sku = `line-${line.maker}-${line.family}-${tube}-${ft}-${code}`
+        .toLowerCase()
+        .replace(/[^a-z0-9-]/g, '')
+      add(sku, 'tube', `${brand.make} ${line.family} ${name}`, printed, tube, 20 + variant, {
+        tube,
+        ft,
+        watts,
+        tint: name,
+        color,
+        phosphor: line.phosphor,
+        internal: true,
+        make: brand.make,
+        brand,
+        brandKey: line.maker,
+        lineage: {
+          family: line.family,
+          hours: line.hours,
+          starts: line.starts,
+          maintain: line.maintain,
+        },
+        note: line.note,
       })
     }
   }
 }
-// Branded ballasts and fixtures exist too: they are the same shells with the maker's name on them
-// and, for ballasts, the maker's own lamp current. Only a working set, not every combination.
-for (const [key, brand] of Object.entries(brands)) {
-  if (key === 'Lumen') continue
-  const ballast: [string, string, Kind, string, string][] = [
-    ['Electronic ballast', 'eb', 'electronic', 'Programmed', key === 'Philips' ? 'HF-Performer' : 'Electronic'],
-    ['Magnetic choke', 'mb', 'magnetic', 'Preheat', 'Choke'],
-  ]
-  ballast.forEach(([kindName, style, kind, start, model]) => {
-    const sku = `${key.toLowerCase()}-${style}`
-    add(sku, kind, `${brand.make} ${kindName}`, `${brand.code}-${model}`, style, 30, {
-      tube: 'T8',
-      ft: 4,
+
+// The ballast lines. A choke is a real lump of iron with a printed loss figure; electronic gear is
+// a named product with a named starting method. Both are built for a specific lamp size, which is
+// the thing that decides whether a player can swap them.
+for (const line of ballastLines) {
+  const brand = brands[line.maker]
+  for (const [tube, ft] of line.sizes) {
+    const watts = profiles[tube]?.[ft]?.[1]
+    if (!watts) continue
+    const sku = `gear-${line.maker}-${line.family}-${tube}-${ft}`.toLowerCase().replace(/[^a-z0-9-]/g, '')
+    add(sku, line.kind, `${brand.make} ${line.family} ${watts} W`, `${line.model}-${watts}`, line.kind, 30, {
+      tube,
+      ft,
       lamps: 1,
-      watts: 36,
-      start,
+      watts,
+      start: line.start,
       internal: true,
       make: brand.make,
       brand,
-      brandKey: key,
-      ...(kind === 'electronic' ? { dim: false } : {}),
+      brandKey: line.maker,
+      lineage: { family: line.family, loss: line.loss },
+      note: line.note,
+      ...(line.dim ? { dim: true } : {}),
     })
+  }
+  // Two-lamp versions of the same gear, for the twin fixtures. A twin choke is one core with two
+  // windings, which is why it is a separate part and not two singles.
+  const twin = line.sizes.find(([, ft]) => ft === 4)
+  if (twin) {
+    const watts = profiles[twin[0]][4][1]
+    const sku = `gear-${line.maker}-${line.family}-twin`.toLowerCase().replace(/[^a-z0-9-]/g, '')
+    add(sku, line.kind, `${brand.make} ${line.family} twin`, `${line.model}-2x${watts}`, line.kind, 31, {
+      tube: twin[0],
+      ft: 4,
+      lamps: 2,
+      watts,
+      start: line.start,
+      internal: true,
+      make: brand.make,
+      brand,
+      brandKey: line.maker,
+      lineage: { family: line.family, loss: line.loss },
+      note: line.note + ', two-lamp version',
+      ...(line.dim ? { dim: true } : {}),
+    })
+  }
+}
+
+// The starters. Every one of these is a real can with a printed range: the number on it is the lamp
+// wattage it will actually operate, and fitting the wrong one is a fault the game reports.
+for (const line of starterLines) {
+  const brand = brands[line.maker]
+  const sku = `can-${line.maker}-${line.model}`.toLowerCase().replace(/[^a-z0-9-]/g, '')
+  add(sku, line.kind, `${brand.make} ${line.family}`, line.model, line.kind, 32, {
+    watts: line.maxW,
+    minW: line.minW,
+    internal: true,
+    make: brand.make,
+    brand,
+    brandKey: line.maker,
+    lineage: { family: line.family, close: line.close, limit: line.limit },
+    note: line.note,
+    color: line.kind === 'safety' ? '#e06137' : line.kind === 'starter' ? '#4889d3' : '#fafaf2',
   })
 }
+
+// Holders and terminal blocks. They are not decoration: a holder's contacts carry the lamp current,
+// and a worn one is a resistance in series with the arc.
+for (const line of holderLines) {
+  const brand = brands[line.maker]
+  const sku = `fit-${line.maker}-${line.model}`.toLowerCase().replace(/[^a-z0-9-]/g, '')
+  add(sku, 'hardware', `${brand.make} ${line.family}`, line.model, line.style, 33, {
+    internal: true,
+    make: brand.make,
+    brand,
+    brandKey: line.maker,
+    lineage: { family: line.family, amps: line.amps, ohm: line.ohm },
+    note: line.note,
+  })
+}
+
 for (const s of Object.values(specs)) {
   if (isBallast(s) && !s.builtFor) s.builtFor = { tube: s.tube!, ft: s.ft || 4, watts: s.watts || 36 }
   tag(s)
+}
+/**
+ * Pick a real part of a given kind for a lamp size.
+ *
+ * The templates build whole rooms, so every housing needs gear and a tube. Those are chosen from
+ * the branded catalogue rather than from a stand-in series, in a fixed order, so a template always
+ * contains the same named products: the first maker that builds the size, the cheapest starting
+ * method that fits the housing. `prefer` lets a caller ask for a role (a dimmable ballast, a glow
+ * starter) when the template is meant to show one.
+ */
+export function pick(sku: (s: Spec) => boolean, prefer?: (s: Spec) => number) {
+  const found = catalog.filter(s => s.brand && sku(s))
+  found.sort((a, b) => (prefer ? prefer(a) - prefer(b) : 0) || a.sku.localeCompare(b.sku))
+  return found[0]?.sku
+}
+/** The tube a real Philips TL-D or equivalent is bought as, for a size and a colour. */
+const tubeCodes = ['840', '830', '835', '865']
+export function tubeFor(tube: Tube, ft: number, index = 0) {
+  const code = tubeCodes[index % tubeCodes.length]
+  return (
+    catalog.find((s) => s.kind === 'tube' && s.brand && s.tube === tube && s.ft === ft && (s.model || '').endsWith(code))
+      ?.sku ??
+    catalog.find((s) => s.kind === 'tube' && s.brand && s.tube === tube && s.ft === ft)?.sku ??
+    // A few trade sizes exist in the game's profile table without a branded line for every length,
+    // so fall back to the nearest real lamp of the same family rather than an undefined part.
+    catalog.find((s) => s.kind === 'tube' && s.brand && s.tube === tube)?.sku
+  )
+}
+/** Electronic or magnetic gear of a given starting method, for a lamp size. */
+export function gearFor(tube: Tube, ft: number, start?: string) {
+  return pick(
+    (s) => isBallast(s) && s.lamps === 1 && s.tube === tube && s.ft === ft && (!start || s.start === start),
+    // Electronic gear is the modern default: no starting can to lose, and the gentlest strike.
+    // A magnetic choke exists for these sizes too, so ask for `Preheat` explicitly when a template
+    // is meant to show one.
+    (s) => (s.kind === 'electronic' ? 0 : 1),
+  )
+}
+/** A glow or electronic starter that covers the lamp's wattage. */
+/** True when this gear starts without a separate starter can. */
+export const selfStarting = (s: Spec) => isBallast(s) && s.start !== 'Preheat'
+export function starterFor(watts: number, electronic = false) {
+  const covers = (s: Spec) => (s.minW ?? 0) <= watts && (s.watts ?? 0) >= watts
+  return pick(
+    (s) => isStarter(s) && (s.kind === 'starter') === electronic && covers(s),
+    // A plain glow can is what the trade fits; a safety can is what it fits when the lamp is hard
+    // to reach. Prefer the plain one, then the narrowest range that still covers the lamp.
+    (s) => (s.kind === 'safety' ? 100 : 0) + ((s.watts ?? 0) - watts),
+  )
 }
 export const catalog = Object.values(specs)
 for (const s of catalog)
   if (isBallast(s) || s.kind === 'fixture') {
     for (const t of Object.keys(profiles) as Tube[]) for (const ft of [2, 4, 5, 8]) rated(s, t, ft)
   }
-export const shortcuts = ['T8-4-0-0', 'twin', 'choke', 'st0', 'ctrl0', 'ctrl10', 'cable', 'junction']
+export const shortcuts = [
+  'line-philips-tl-dsuper80-t8-4-840',
+  'twin',
+  'gear-philips-bta-t8-4',
+  'can-philips-s10',
+  'ctrl0',
+  'ctrl10',
+  'cable',
+  'junction',
+]
 export const detail = (s: Spec) => {
   if (s.kind === 'tube') return `${s.ft} ft  /  ${s.watts} W  /  ${s.tint}`
   if (s.kind === 'fixture') return `${s.ft} ft  /  ${s.lamps} x ${s.tube}`
@@ -739,6 +659,70 @@ export const detail = (s: Spec) => {
 }
 export const title = (s: Spec) => (s.kind === 'tube' ? s.tube + ' Fluorescent Tube' : s.name)
 export const uid = () => Math.random().toString(36).slice(2, 11)
+/**
+ * Worlds saved before the catalogue was rebranded refer to the old generic parts: `T8-4-0-0`,
+ * `choke`, `ei`, `st0` and so on. Those parts are gone, and a world that still names them cannot be
+ * solved, so the names are translated to the nearest real part on load. The mapping keeps what the
+ * part *was* — its size, its colour and its starting method — and picks the same role from the
+ * branded catalogue.
+ */
+const retired: Record<string, (legacy: string) => string | undefined> = {
+  tube: (legacy) => {
+    // T8-4-0-0: tube, feet, colour index, phosphor index.
+    const [tube, ft, tint] = legacy.split('-')
+    const index = Number(tint)
+    if (!tube || !ft) return
+    return tubeFor(tube as Tube, Number(ft), Number.isFinite(index) ? Math.max(0, index - 1) : 0)
+  },
+  ballast: (legacy) => {
+    const table: Record<string, [Tube, number, string]> = {
+      choke: ['T8', 4, 'Preheat'],
+      copper: ['T8', 4, 'Preheat'],
+      iron: ['T12', 4, 'Preheat'],
+      compact: ['T8', 2, 'Preheat'],
+      rapid: ['T12', 4, 'Rapid'],
+      instant: ['T12', 8, 'Instant'],
+      hpf: ['T8', 5, 'Preheat'],
+      one: ['T12', 5, 'Preheat'],
+      two: ['T8', 4, 'Preheat'],
+      ei: ['T8', 4, 'Instant'],
+      er: ['T8', 4, 'Rapid'],
+      ep: ['T5', 4, 'Programmed'],
+      eh: ['T8', 2, 'Soft preheat'],
+      ed: ['T8', 4, 'Programmed'],
+      em: ['T8', 4, 'Instant'],
+      ef: ['T5', 5, 'High frequency'],
+      es: ['T8', 4, 'Rapid'],
+      potted: ['T12', 4, 'Preheat'],
+      leadlag: ['T8', 4, 'Preheat'],
+      trigger: ['T12', 2, 'Rapid'],
+      coldrs: ['T12', 8, 'Rapid'],
+      estep: ['T8', 4, 'Programmed'],
+      ecomp: ['T5', 4, 'Programmed'],
+      ewide: ['T8', 4, 'Instant'],
+      eqp: ['T5', 4, 'Programmed'],
+      e6: ['T5', 4, 'Instant'],
+    }
+    const entry = table[legacy]
+    if (!entry) return
+    const [tube, ft, start] = entry
+    return gearFor(tube, ft, start === 'Soft preheat' || start === 'High frequency' ? 'Programmed' : start) ?? gearFor(tube, ft)
+  },
+  starter: (legacy) => {
+    // st0..st6 were the glow/safety/electronic reference cans, st7..st10 the shop's own.
+    const table: Record<string, number> = { st0: 65, st1: 22, st2: 125, st3: 65, st4: 125, st5: 58, st6: 125, st7: 65, st8: 80, st9: 80, st10: 125 }
+    const watts = table[legacy]
+    if (watts === undefined) return
+    return starterFor(watts, legacy === 'st5' || legacy === 'st6' || legacy === 'st8' || legacy === 'st9')
+  },
+}
+/** Translate a retired part name to a real one, or return it unchanged if it is still current. */
+export function currentSku(sku: string): string {
+  if (specs[sku]) return sku
+  if (/^T(5|8|12)-\d-\d+-\d$/.test(sku)) return retired.tube(sku) ?? 'line-philips-tl-dsuper80-t8-4-840'
+  if (/^st\d+$/.test(sku)) return retired.starter(sku) ?? 'can-philips-s10'
+  return retired.ballast(sku) ?? 'gear-philips-bta-t8-4'
+}
 export function part(sku: string, slot = 0): Part {
   const s = specs[sku]
   const e: Part = {
@@ -873,8 +857,10 @@ export function judge(fixture: Spec, gear: Spec | undefined, tube: Spec | undefi
     if (fit === 'good') fit = 'underheat'
     why = 'Starter has no circuit to interrupt on this gear'
   }
-  if (preheat && starter && (starterW < tubeW * 0.6 || starterMin > tubeW * 1.25)) {
-    // A starter's bimetal is heated by the lamp current; the far ends of the range will not close.
+  if (preheat && starter && (starterW < tubeW * 0.95 || starterMin > tubeW * 1.25)) {
+    // A starter's bimetal is sized by the lamp current it must heat: a can rated below the lamp
+    // sits there glowing and never closes the contacts, and one rated far above it closes at once
+    // and re-strikes before the cathodes are warm.
     fit = 'cold'
     why = `Starter is rated ${starter.minW}-${starter.watts} W, this tube is ${tubeW} W`
   }
