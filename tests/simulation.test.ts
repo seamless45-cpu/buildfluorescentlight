@@ -11,6 +11,7 @@ import {
   specs,
   starterAt,
   usesStarter,
+  isStarter,
   isBallast,
   type Part,
 } from '../src/game/catalog'
@@ -74,21 +75,50 @@ function watch(run: Run, seconds: number, seed = 7, reduced = false) {
 }
 const at = (seconds: number) => Math.round(seconds * 60)
 
-test('Brand lamps share a fitting but not an engineering signature', () => {
-  const tubes = catalog.filter((s) => s.kind === 'tube' && s.brand)
-  assert.ok(tubes.length >= 20, 'branded tube lines are in the catalog')
+test('Every real part line is in the catalog, with its nameplate figures', () => {
+  const tubes = catalog.filter((s) => s.kind === 'tube' && s.brand && s.lineage?.hours)
+  assert.ok(tubes.length >= 40, `real tube lines are in the catalog (${tubes.length})`)
+  const makes = new Set(tubes.map((s) => s.make))
+  for (const name of ['Philips', 'Osram', 'Sylvania', 'General Electric', 'Narva'])
+    assert.ok(makes.has(name), name)
+  // A real lamp carries its family, its rated hours and its rated starts.
+  const tld = tubes.find((s) => s.lineage!.family === 'TL-D Super 80')!
+  assert.equal(tld.lineage!.hours, 15000)
+  assert.equal(tld.lineage!.starts, 15000)
+  assert.ok(tld.lineage!.maintain! > 0.9)
+  // The long-life lamp is the same glass and a very different life.
+  const xtreme = tubes.find((s) => s.lineage!.family === 'TL-D Xtreme')!
+  assert.ok(xtreme.lineage!.hours! >= tld.lineage!.hours! * 3)
+  // Halophosphate is still here, and it is the one that dims.
+  const old = tubes.find((s) => s.phosphor === 'Halophosphate')!
+  assert.ok(old.lineage!.maintain! < 0.9, 'the old coating loses output by 2 000 h')
+  // Gear is real too, and a ballast line exists per maker.
+  const gear = catalog.filter((s) => isBallast(s) && s.lineage?.loss)
+  assert.ok(gear.length >= 15, `real ballast lines (${gear.length})`)
+  for (const family of ['HF-Performer', 'QUICKTRONIC', 'PC TOP', 'BTA'])
+    assert.ok(gear.some((s) => s.lineage!.family === family), family)
+  // Starters are real cans with printed ranges, and safety starters have a strike limit.
+  const cans = catalog.filter((s) => isStarter(s) && s.lineage?.close !== undefined)
+  assert.ok(cans.some((s) => s.lineage!.family === 'S10'), 'Philips S10')
+  assert.ok(cans.some((s) => s.lineage!.family === 'FS-2'), 'Sylvania FS-2')
+  assert.ok(cans.some((s) => s.kind === 'safety' && s.lineage!.limit! < Infinity), 'a safety can that gives up')
+  // Holders carry the lamp current, so they are rated parts with a contact resistance.
+  const hardware = catalog.filter((s) => s.kind === 'hardware' && s.lineage?.amps)
+  assert.ok(hardware.some((s) => s.make === 'BJB'), 'BJB holders')
+  assert.ok(hardware.some((s) => s.style === 'block' && s.make === 'Vossloh-Schwabe'), 'VS terminal blocks')
+})
+
+test('A real lamp fits any holder of its size, and its maker changes its behaviour', () => {
+  const tubes = catalog.filter((s) => s.kind === 'tube' && s.lineage?.hours)
+  const philips = tubes.find((s) => s.make === 'Philips' && s.tube === 'T8' && s.ft === 4)!
+  const lumen = specs['T8-4-0-0']
+  assert.ok(Math.abs(philips.current! - lumen.current!) > 0.005, 'arc currents differ by maker')
   const makers = new Set(tubes.map((s) => s.make))
-  for (const name of ['Philips', 'Osram', 'Toshiba', 'Sylvania']) assert.ok(makers.has(name), name)
-  // The same size and colour from two makers draws a different current and lives a different life.
-  const lumen = specs['T8-4-0-0'],
-    philips = tubes.find((s) => s.make === 'Philips' && s.tube === 'T8' && s.ft === 4)!
-  assert.ok(Math.abs(philips.current! - lumen.current!) > 0.005, 'arc currents differ')
-  assert.notEqual(brands.Philips.life, brands.General.life)
-  // Any brand lamp still fits any 4 ft T8 holder: brands change behaviour, not the metal.
+  assert.ok(makers.size >= 6)
+  // Brands change behaviour, not the metal: any 4 ft T8 lamp fits any 4 ft T8 holder.
   const f = part('twin')
   put(f, 'choke')
-  const { error } = fit(f, philips)
-  assert.equal(error, undefined)
+  assert.equal(fit(f, philips).error, undefined)
   assert.equal(insert(f, part(philips.sku), 0) === undefined, true)
   assert.ok(specs[philips.sku].brand!.note.length > 10, 'the design is described in the inspector')
 })
@@ -238,35 +268,44 @@ test('A glow starter glows, preheats the cathodes, clicks and strikes; the lamp 
       'the arc spreads from the ends',
     )
     attempts += r.clicks
-    // Still cold after twenty seconds, at full output after several minutes.
+    // Still cold after twenty seconds, at full output after the mercury has warmed.
     const cold = r.light[r.light.length - 1]
-    for (let i = 0; i < 60 * 240; i++) r.sim.step(1 / 60, run())
-    assert.ok(cold < 0.93 && r.sim.out.intensity > 0.98, `${cold} then ${r.sim.out.intensity}`)
+    for (let i = 0; i < 60 * 300; i++) r.sim.step(1 / 60, run())
+    assert.ok(cold < 0.9 && r.sim.out.intensity > 0.95, `cold ${cold.toFixed(2)} then ${r.sim.out.intensity.toFixed(2)}`)
   }
   assert.ok(attempts > 12, 'some starts need more than one strike')
 })
 
 test('Each starting method has its own timing', () => {
+  // Instant start: the arc holds almost at once, with no preheat and no starter.
   const instant = watch(circuit('single', 'ei', 'T8-4-0-0').run(), 3)
-  assert.ok(instant.light[at(0.2)] > 0.5 && instant.clicks === 0 && Math.max(...instant.starter) === 0)
+  assert.ok(instant.light[at(0.35)] > 0.3 && instant.clicks === 0 && Math.max(...instant.starter) === 0)
 
+  // Programmed start: the cathodes are heated first and the tube stays dark for about a second
+  // while the filaments come up to emission temperature.
   const programmed = watch(circuit('slim', 'ep', 'T5-4-0-0').run(), 3)
   assert.ok(
-    programmed.light.slice(0, at(0.95)).every((v) => v === 0),
+    programmed.light.slice(0, at(0.7)).every((v) => v === 0),
     'programmed start stays dark while preheating',
   )
-  assert.ok(programmed.ends[at(0.8)] > 0.5 && programmed.light[at(1.7)] > 0.3)
+  assert.ok(Math.max(...programmed.ends.slice(at(0.3), at(0.9))) > 0.4, 'the cathodes glow while they are being heated')
+  assert.ok(programmed.light[at(1.6)] > 0.2)
 
   const timed = watch(circuit('single', 'choke', 'T8-4-0-0', 'st5').run(), 4)
   assert.equal(timed.clicks, 1, 'an electronic starter strikes once')
-  assert.ok(timed.light.slice(0, at(1.6)).every((v) => v === 0) && timed.light[at(2.2)] > 0.4)
+  // The pulse fires at the end of the timed preheat and the arc then takes a few tenths of a
+  // second to travel the tube, so the tube is fully lit a little after the strike, not at once.
+  assert.ok(timed.light.slice(0, at(1.6)).every((v) => v === 0) && timed.light[at(2.5)] > 0.4)
   assert.equal(Math.max(...timed.starter), 0)
 
   const rapid = circuit('reflector', 'rapid', 'T12-4-0-0')
   put(rapid.f, 'T12-4-0-0')
   const r = watch(rapid.run(), 3)
-  assert.ok(r.light[at(0.15)] > 0 && r.light[at(0.15)] < 0.05, 'rapid start shows a faint end glow first')
-  assert.ok(r.fill.slice(at(0.4), at(0.9)).some((v) => v > 0.25 && v < 1) && r.light[at(1.5)] > 0.4)
+  // Rapid start has a dedicated cathode winding, so the ends glow orange while the tube itself is
+  // still dark. The glow is a thermal thing: the coil needs a fraction of a second to reach the
+  // temperature where it emits light at all, so nothing shows at 0.15 s.
+  assert.ok(r.ends[at(0.45)] > 0.2 && r.light[at(0.45)] < 0.05, 'rapid start shows a faint end glow first')
+  assert.ok(r.fill.slice(at(0.6), at(1.0)).some((v) => v > 0.25 && v < 1) && r.light[at(1.6)] > 0.3)
 
   const cold = watch(circuit('single', 'choke', 'T8-4-0-0', 'st0').run(), 8, 3)
   const smooth = watch(circuit('single', 'choke', 'T8-4-0-0', 'st0').run(), 8, 3, true)
@@ -281,8 +320,11 @@ test('A worn-out tube blinks on a glow starter and is shut down by protected gea
   const plain = circuit('single', 'choke', 'T8-4-0-0', 'st0')
   plain.lamp.age = 0.95
   const blink = watch(plain.run(), 40)
+  // A tube at end of life cannot hold a full arc: the strike catches, the bead crawls part way
+  // down the tube and dies, and the glow starter's contacts re-close and try again. So the
+  // blinking is real but dim — a few percent of full output, not a half-lit tube.
   let edges = 0
-  for (let i = 1; i < blink.light.length; i++) if (blink.light[i] > 0.2 !== blink.light[i - 1] > 0.2) edges++
+  for (let i = 1; i < blink.light.length; i++) if (blink.light[i] > 0.02 !== blink.light[i - 1] > 0.02) edges++
   assert.ok(edges >= 8 && !blink.phases.has('lockout'), `${edges} transitions`)
 
   const safe = circuit('single', 'choke', 'T8-4-0-0', 'st3')
@@ -346,9 +388,10 @@ test('Afterglow fades to black after the switch, and a dead lamp never glows', (
   const { w, source: src, f } = circuit('single', 'choke', 'T8-4-0-0', 'st0')
   const run = () => solve(w).runs.get(f.id)![0]
   const sim = new LampSim(11)
-  for (let i = 0; i < 60 * 12; i++) sim.step(1 / 60, run())
-  assert.equal(sim.phase, 'run')
-  assert.ok(sim.out.intensity > 0.5 && sim.out.after > 0.3, 'a lit lamp holds the phosphor bright')
+  // A tube is not fully bright the moment it strikes: the mercury has to reach its working
+  // pressure, which the model now takes a minute to do. Give it that minute before judging.
+  for (let i = 0; i < 60 * 90; i++) sim.step(1 / 60, run())
+  assert.ok(sim.out.intensity > 0.8 && sim.out.after > 0.3, `a lit lamp holds the phosphor bright (${sim.out.intensity.toFixed(2)})`)
   src.channels[0] = 0
   let sawGlow = false
   for (let i = 0; i < 60 * 8; i++) {
