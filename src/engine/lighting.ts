@@ -68,7 +68,10 @@ export class Illumination {
   /** Last revision the lighting pass saw, so a circuit change is never throttled away. */
   private circuitRev = -1
   private id = ''
-  private t = -10
+  private gridAt = 0
+  /** Which lamps are actually lit: a change here recolours the room and cannot wait. */
+  private litStamp = ''
+  private lampStamp = ''
   private c = new T.Color()
   private v = new T.Vector3()
 
@@ -81,7 +84,10 @@ export class Illumination {
     const sun = this.sun
     sun.position.set(-16, 8.5, -8.5)
     sun.castShadow = true
-    sun.shadow.mapSize.set(localShadows ? 2048 : 1024, localShadows ? 2048 : 1024)
+    // The sun never moves and the room is static, so a 1024 map is plenty and costs a quarter of
+    // the fill of 2048. Resolution here was buying almost nothing: the room is lit mostly by its
+    // lamps, and the sun's shadows are broad.
+    sun.shadow.mapSize.set(1024, 1024)
     sun.shadow.normalBias = 0.016
     sun.shadow.bias = -0.00022
     sun.shadow.radius = 2
@@ -196,6 +202,9 @@ export class Illumination {
     sound.hum = sound.choke = sound.click = sound.glow = sound.spark = sound.strike = sound.fail = sound.flicker = 0
     sound.electronic = false
     let stamp = (day ? 'd' : 'n') + w.id + ':' + game.revision + ';'
+    // A coarse "which lamps are lit" signature: one character per lamp, so a strike or a death is
+    // distinguishable from a lamp that is merely dimming through its warm-up.
+    let lit = (day ? 'd' : 'n') + w.id + ':'
     for (const l of this.lamps) {
       l.color.setRGB(0, 0, 0)
       l.power = 0
@@ -307,12 +316,25 @@ export class Illumination {
       if (l.power > 0) l.color.multiplyScalar(1 / l.power)
       l.score = l.power / (2 + near)
       stamp += Math.round(l.power * 2) + ','
+      lit += l.power > 0.02 ? '1' : '0'
     }
     if (prune) for (const id of this.sims.keys()) if (!this.live.has(id)) this.sims.delete(id)
-    if (stamp !== this.gridStamp && (first || now - this.t > 0.1)) {
+    // The probe volume is the most expensive CPU work in the frame: every cell of the grid sums all
+    // the lamps, and the whole thing is then uploaded as a 3D texture. Rebuilding it whenever a
+    // lamp's wattage moved by half a watt meant ten rebuilds a second for the whole of a warm-up: a
+    // steady tax that is felt as lag while you walk. Instead, the volume is rebuilt when the set of
+    // lit lamps changes (a strike or a death repaints the room and must be immediate), and
+    // otherwise at most about once a second, which is faster than the eye can see a lamp settle.
+    this.lampStamp = lit
+    const now2 = performance.now()
+    if (stamp !== this.gridStamp) {
       this.gridStamp = stamp
-      this.t = now
-      this.bounce()
+      const immediate = first || this.lampStamp !== this.litStamp || now2 - this.gridAt > 900
+      if (immediate) {
+        this.litStamp = this.lampStamp
+        this.gridAt = now2
+        this.bounce()
+      }
     }
     this.id = w.id
 

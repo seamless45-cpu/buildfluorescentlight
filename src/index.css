@@ -878,6 +878,188 @@ kbd {
     font-size: 12px;
   }
 }
+/* Boot screen. A dark panel, a self test, then the room. The colours are the app's own, so the
+   hand-over to the workshop is a change of picture, not a change of palette. */
+.boot {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  display: grid;
+  place-items: center;
+  background:
+    radial-gradient(circle at 50% 44%, #0d1418 0%, #06090c 58%, #04060a 100%);
+  color: #c9d4d6;
+  font-family: ui-monospace, 'SF Mono', 'Roboto Mono', Menlo, monospace;
+  font-size: 12px;
+  letter-spacing: 0.06em;
+  animation: fade 0.24s ease-out;
+  transition: opacity 0.55s ease;
+}
+.boot.handover {
+  opacity: 0;
+  pointer-events: none;
+  /* The element is removed on a timer as well as faded; the fade alone could be starved by a
+     blocked compositor and leave an invisible panel swallowing clicks. */
+  visibility: hidden;
+}
+.boot-body {
+  width: min(470px, calc(100vw - 54px));
+  display: flex;
+  flex-direction: column;
+  gap: 17px;
+}
+.boot-brand {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  color: var(--lime);
+  font-weight: 900;
+  font-size: 25px;
+  letter-spacing: 0.055em;
+}
+.boot-brand svg {
+  height: 24px;
+  transform: skew(9deg);
+}
+.boot-brand span {
+  transform: skew(-9deg) scaleX(1.06);
+  transform-origin: left;
+}
+.boot-log {
+  list-style: none;
+  margin: 0;
+  padding: 10px 0 0;
+  border-top: 1px solid #ffffff17;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-height: 132px;
+}
+.boot-log li {
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+  color: #7e8a8d;
+  animation: boot-line 0.18s ease-out;
+}
+.boot-log li.done {
+  color: #aab7b9;
+}
+.boot-log li.working {
+  color: #dfe9e9;
+}
+/* Leader dots between the label and its value, as on a printed service sheet. */
+.boot-log li i {
+  flex: 1;
+  border-bottom: 1px dotted #ffffff1c;
+  transform: translateY(-3px);
+}
+.boot-log li b {
+  font-weight: 500;
+  color: #69767a;
+  letter-spacing: 0.09em;
+}
+.boot-log li.working b {
+  color: var(--lime);
+}
+/* A tube warming up: two cathodes, then the arc. Pure CSS, no canvas, so it keeps running while
+   the renderer is compiling its programs on another part of the same thread. */
+.boot-lamp {
+  position: relative;
+  height: 7px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.boot-lamp:before {
+  content: '';
+  position: absolute;
+  inset: 2px 0;
+  background: #ffffff12;
+  box-shadow: inset 0 0 0 1px #ffffff0d;
+}
+/* The cathode glow animates opacity only, never colour: opacity is the one property the compositor
+   can animate on its own, so the lamp keeps breathing while the renderer compiles shaders and the
+   main thread is busy. A boot screen that freezes mid-animation reads as a hang. */
+.boot-lamp span {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #ffc98a;
+  box-shadow:
+    0 0 9px 1px #ff9c5388,
+    0 0 22px 3px #ff8a3d33;
+  animation: boot-cathode 1.05s ease-in-out infinite alternate;
+  will-change: opacity;
+}
+.boot-lamp span:last-child {
+  animation-delay: 0.13s;
+}
+.boot-foot {
+  display: flex;
+  justify-content: space-between;
+  color: #5b686b;
+  font-size: 10.5px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+/* A slow scan band, the way a CRT or a service monitor reads. Kept very low contrast. */
+.boot-scan {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: repeating-linear-gradient(#ffffff00 0 2px, #ffffff05 2px 3px);
+  mix-blend-mode: screen;
+}
+.boot-scan:after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 22vh;
+  background: linear-gradient(#bbff6900, #bbff6909, #bbff6900);
+  /* Transform, not `top`: the sweep is composited, so it survives a blocked main thread. */
+  animation: boot-sweep 3.4s linear infinite;
+  will-change: transform;
+}
+.boot-vignette {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  box-shadow: inset 0 0 22vmin 6vmin #000000a8;
+}
+@keyframes boot-line {
+  from {
+    opacity: 0;
+    transform: translateY(2px);
+  }
+}
+@keyframes boot-cathode {
+  from {
+    opacity: 0.22;
+  }
+  to {
+    opacity: 0.92;
+  }
+}
+@keyframes boot-sweep {
+  from {
+    transform: translateY(-24vh);
+  }
+  to {
+    transform: translateY(100vh);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .boot-scan:after,
+  .boot-lamp span {
+    animation: none;
+  }
+  .boot-lamp span {
+    opacity: 0.6;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   * {
     animation: none !important;
