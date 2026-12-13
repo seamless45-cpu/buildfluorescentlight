@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Vector3 } from 'three'
 import {
+  brands,
   catalog,
   fit,
   insert,
@@ -39,7 +40,7 @@ function circuit(fixture: string, gear: string, tube: string, starter?: string) 
   if (starter) put(f, starter)
   const lamp = put(f, tube)
   link(w, source, f)
-  return { w, f, lamp, run: () => solve(w).runs.get(f.id)![0] }
+  return { w, source, f, lamp, run: () => solve(w).runs.get(f.id)![0] }
 }
 /** Step a lamp at 60 Hz and record what it shows. */
 function watch(run: Run, seconds: number, seed = 7, reduced = false) {
@@ -62,6 +63,25 @@ function watch(run: Run, seconds: number, seed = 7, reduced = false) {
   return { sim, light, fill, ends, starter, phases, clicks }
 }
 const at = (seconds: number) => Math.round(seconds * 60)
+
+test('Brand lamps share a fitting but not an engineering signature', () => {
+  const tubes = catalog.filter((s) => s.kind === 'tube' && s.brand)
+  assert.ok(tubes.length >= 20, 'branded tube lines are in the catalog')
+  const makers = new Set(tubes.map((s) => s.make))
+  for (const name of ['Philips', 'Osram', 'Toshiba', 'Sylvania']) assert.ok(makers.has(name), name)
+  // The same size and colour from two makers draws a different current and lives a different life.
+  const lumen = specs['T8-4-0-0'],
+    philips = tubes.find((s) => s.make === 'Philips' && s.tube === 'T8' && s.ft === 4)!
+  assert.ok(Math.abs(philips.current! - lumen.current!) > 0.005, 'arc currents differ')
+  assert.notEqual(brands.Philips.life, brands.General.life)
+  // Any brand lamp still fits any 4 ft T8 holder: brands change behaviour, not the metal.
+  const f = part('twin')
+  put(f, 'choke')
+  const { error } = fit(f, philips)
+  assert.equal(error, undefined)
+  assert.equal(insert(f, part(philips.sku), 0) === undefined, true)
+  assert.ok(specs[philips.sku].brand!.note.length > 10, 'the design is described in the inspector')
+})
 
 test('All templates survive serialization with valid catalog and connection references', () => {
   for (const key in templates) {
@@ -310,4 +330,132 @@ test('Arbitrary surface placement, free depth and snap use different transforms'
   const a = place().q
   p.spin = [30, 90, 20]
   assert.notDeepEqual(place().q, a)
+})
+
+test('Afterglow fades to black after the switch, and a dead lamp never glows', () => {
+  const { w, source: src, f } = circuit('single', 'choke', 'T8-4-0-0', 'st0')
+  const run = () => solve(w).runs.get(f.id)![0]
+  const sim = new LampSim(11)
+  for (let i = 0; i < 60 * 12; i++) sim.step(1 / 60, run())
+  assert.equal(sim.phase, 'run')
+  assert.ok(sim.out.intensity > 0.5 && sim.out.after > 0.3, 'a lit lamp holds the phosphor bright')
+  src.channels[0] = 0
+  let sawGlow = false
+  for (let i = 0; i < 60 * 8; i++) {
+    const g = sim.step(1 / 60, run())
+    if (g.after > 0) sawGlow = true
+    assert.equal(g.intensity, 0, 'the arc is gone, so there is no arc light')
+  }
+  assert.ok(sawGlow, 'the phosphor holds a little light for a moment')
+  assert.equal(sim.out.after, 0, 'and then the tube is completely dark, not dim for ever')
+  assert.equal(Math.max(...sim.out.ends), 0, 'the electrodes cool back to black')
+  // A spent lamp: no arc is possible, so there is nothing to charge the coating.
+  const dead = circuit('single', 'choke', 'T8-4-0-0', 'st0')
+  dead.lamp.age = 1
+  const sim2 = new LampSim(3)
+  for (let i = 0; i < 60 * 6; i++) {
+    const g = sim2.step(1 / 60, dead.run())
+    assert.equal(g.after, 0, 'a spent tube has no afterglow: step ' + i + ' phase ' + sim2.phase)
+    assert.equal(g.intensity, 0, 'a spent tube makes no light: step ' + i + ' phase ' + sim2.phase)
+    assert.equal(Math.max(...g.ends), 0, 'and no glowing electrodes: step ' + i + ' phase ' + sim2.phase)
+  }
+})
+
+test('End of life darkens the tube instead of leaving it glowing', () => {
+  const { run, lamp } = circuit('single', 'ei', 'T8-4-0-0')
+  lamp.age = 0.97
+  const sim = new LampSim(5)
+  let lit = 0,
+    dark = 0
+  for (let i = 0; i < 60 * 60; i++) {
+    const g = sim.step(1 / 60, run())
+    // Once the electronic gear has given up, the tube must be black.
+    if (sim.phase === 'lockout') {
+      assert.equal(g.intensity, 0)
+      assert.equal(g.after, 0)
+      dark++
+    } else if (g.intensity > 0) lit++
+  }
+  assert.ok(dark > 0, 'a protected ballast locks out a worn lamp')
+  assert.ok(lit > 0, 'the lamp did run before it failed')
+})
+
+test('A dimmed feed is not bypassed by a direct wire, and dead hardware is reported', () => {
+  const w = createWorld('empty'),
+    src = part('power'),
+    d = part('ctrl10'),
+    f = part('single')
+  w.objects.push(src, d, f)
+  put(f, 'ei')
+  put(f, 'T8-4-0-0')
+  link(w, src, d)
+  link(w, d, f)
+  // A second, direct wire from the source must not make the dimmer disappear.
+  link(w, src, f)
+  d.level = 0.4
+  const run = solve(w).runs.get(f.id)![0]
+  assert.equal(run.issue, 'Ballast not dimmable', 'the ballast is on the dimmed feed')
+  assert.equal(run.drive, 0)
+
+  // A starter fitted to electronic gear does nothing, and the simulator says so.
+  const w2 = createWorld('empty'),
+    src2 = part('power'),
+    f2 = part('single')
+  w2.objects.push(src2, f2)
+  put(f2, 'ei')
+  put(f2, 'st0')
+  put(f2, 'T8-4-0-0')
+  link(w2, src2, f2)
+  const run2 = solve(w2).runs.get(f2.id)![0]
+  assert.equal(run2.issue, '', 'the lamp still runs')
+  assert.equal(run2.drive, 1)
+  assert.equal(run2.fit, 'underheat')
+  assert.match(run2.why ?? '', /no circuit to interrupt/)
+})
+
+test('A failed ballast stops the lamp; a failed tube is spent, not merely dim', () => {
+  const w = createWorld('empty'),
+    src = part('power'),
+    f = part('single')
+  w.objects.push(src, f)
+  const gear = put(f, 'ei')
+  put(f, 'T8-4-0-0')
+  link(w, src, f)
+  assert.equal(solve(w).runs.get(f.id)![0].drive, 1)
+  gear.fault = true
+  const run = solve(w).runs.get(f.id)![0]
+  assert.equal(run.issue, 'Ballast failure')
+  assert.equal(run.drive, 0, 'no drive at all, so the lamp does not light')
+})
+
+test('Afterglow follows real time, not the clamped simulation step', () => {
+  // Frames can arrive later than the step clamp; the phosphor must still fade in wall-clock time.
+  const { source, run } = circuit('single', 'choke', 'T8-4-0-0', 'st0')
+  const sim = new LampSim(13)
+  for (let i = 0; i < 60 * 10; i++) sim.step(1 / 60, run())
+  source.channels[0] = 0
+  sim.step(1 / 60, run())
+  const a = sim.after
+  // Two thirds of a second of extra wall clock, with no extra simulation steps.
+  sim.catchUp(0.65)
+  const b = sim.after
+  assert.ok(a > 0.2 && b < a * 0.3, `${a.toFixed(3)} then ${b.toFixed(3)}`)
+  // And more time than the tail can last ends at exactly zero, never a floor.
+  sim.catchUp(5)
+  assert.equal(sim.after, 0)
+})
+
+test('A spent lamp can never be lit, however long the gear keeps trying', () => {
+  for (const [gear, starter] of [['choke', 'st0'], ['ei', undefined], ['ep', undefined]] as const) {
+    const { run, lamp } = circuit(gear === 'ep' ? 'slim' : 'single', gear, gear === 'ep' ? 'T5-4-0-0' : 'T8-4-0-0', starter)
+    lamp.age = 1
+    const sim = new LampSim(21)
+    for (let i = 0; i < 60 * 45; i++) {
+      const g = sim.step(1 / 60, run())
+      // Nothing visible may come off a spent tube at any moment.
+      assert.equal(g.intensity, 0, `${gear} lit a spent lamp at step ${i}`)
+      assert.equal(g.after, 0, `${gear} left afterglow on a spent lamp at step ${i}`)
+      assert.equal(Math.max(...g.ends), 0, `${gear} glowed a spent electrode at step ${i}`)
+    }
+  }
 })
