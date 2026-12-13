@@ -28,9 +28,13 @@ Run `npm install`, then `npm run dev`. A WebGL 2 browser is required. For produc
 
 `src/game` holds the serializable world, signal graph, compatibility checks, tool transforms, session state and the lamp model. `LampSim` in `power.ts` is a per-lamp state machine: starter glow, cathode preheat, strike attempts, arc spread, warm-up, and end-of-life behaviour, each depending on the ballast and starter fitted. It is seeded per lamp, so tests are deterministic.
 
+The lamp is modelled from the real thing rather than from an arcade version of it. `physics.ts` holds the measured quantities (arc volts and amps per lamp type, cathode heating, the strike pulse of a 1.1 H choke, the 100 Hz ripple of a magnetic ballast, emitter lost per start by each starting method, lumen depreciation) and `power.ts` derives behaviour from them. `docs/fluorescent-physics.md` records where each number comes from, what it makes the simulation do, and what is deliberately left out.
+
+Sound is a Web Audio graph, not a set of audio elements: `audio.ts` decodes the samples in `public/sounds`, places each cue with a panner and a distance lowpass, sends it to a generated convolution room, and synthesises the ballast's hum live from the same ripple harmonics the light model uses, so a choke that buzzes in the picture buzzes in the head. `node scripts/sounds.mjs` rebuilds the samples (48 kHz, loudness-matched, loops rendered seamless).
+
 `src/engine` builds each object and its replaceable subassemblies procedurally. Rendering notes:
 
-- The discharge is drawn along each tube in its shader (`shading.ts`): lit fraction growing from the electrodes, orange cathode glow, striations in a cold tube, and end blackening with age.
+- The discharge is drawn along each tube in its shader (`shading.ts`): lit fraction growing from the electrodes, orange cathode glow, striations in a cold tube, and end blackening with age. A cathode that has lost its emitter shows a small glow-mode bead at the coil instead, which is the only light a tube that can no longer strike gives off.
 - Six nearest fixtures light the scene directly as line emitters. All other lamps contribute through a shared, approximate one-bounce irradiance volume.
 - The scene renders in linear HDR. A single post pass adds contact shading and highlight glow, then a soft-shoulder tone curve. Exposure adapts to the light level around the player.
 - Closed fixtures are merged to a few draws each, and all building and furniture geometry is merged per material. The unmerged originals are kept only for picking.

@@ -97,16 +97,18 @@ export function tubeMaterial(base: T.MeshStandardMaterial) {
   const material = base.clone()
   material.userData = { temporary: true, probes: true }
   const arc = { value: new T.Vector4() },
-    end = { value: new T.Vector4() }
+    end = { value: new T.Vector4() },
+    glow = { value: new T.Vector2() }
   material.onBeforeCompile = (shader) => {
     inject(shader)
     shader.uniforms.uArc = arc
     shader.uniforms.uEnd = end
+    shader.uniforms.uGlow = glow
     shader.vertexShader =
       'varying float vAlong;\n' +
       shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n\tvAlong = uv.y;')
     shader.fragmentShader =
-      'uniform vec4 uArc;\nuniform vec4 uEnd;\nvarying float vAlong;\n' +
+      'uniform vec4 uArc;\nuniform vec4 uEnd;\nuniform vec2 uGlow;\nvarying float vAlong;\n' +
       shader.fragmentShader
         .replace(
           '#include <color_fragment>',
@@ -136,14 +138,23 @@ export function tubeMaterial(base: T.MeshStandardMaterial) {
             // part the arc has reached, and it is cold and dim compared with a live arc.
             float ghost = uEnd.w;
             vec3 cathode = vec3(1., .31, .09) * (smoothstep(.075, .0, vAlong) * uEnd.x + smoothstep(.925, 1., vAlong) * uEnd.y);
+            // Glow mode at a spent cathode. The discharge sits on the coil itself, not in the tube:
+            // a small orange bead around the electrode with a violet haze in the gas behind it.
+            // This is the only thing left to see when a lamp can no longer strike, and it has to
+            // stay *small*: a broad wash down the tube is what makes a worn lamp look lit.
+            float glowA = smoothstep(.05, .0, vAlong) * uGlow.x;
+            float glowB = smoothstep(.95, 1., vAlong) * uGlow.y;
+            vec3 glowMode = vec3(1., .42, .16) * (glowA + glowB)
+                          + vec3(.55, .30, .80) * (smoothstep(.11, .0, vAlong) * uGlow.x
+                                                  + smoothstep(.89, 1., vAlong) * uGlow.y) * .28;
             // A hot spot burns through the thinned coil near the end once the emitter is mostly gone.
             float spot = smoothstep(.035, .0, abs(vAlong - (.021 + .012 * sin(uArc.w * .7)))) * smoothstep(.78, 1., uEnd.z)
                        + smoothstep(.035, .0, abs(1. - vAlong - (.024 + .01 * cos(uArc.w * .5)))) * smoothstep(.85, 1., uEnd.z);
             vec3 glow = totalEmissiveRadiance * ghost * .22 * vec3(.86, .92, 1.);
             totalEmissiveRadiance = totalEmissiveRadiance * uArc.x * lit * max(bands, 0.) * shade * arcColor
-                                    + cathode * 1.7 + vec3(1., .62, .34) * spot * 2.2 + glow;
+                                    + cathode * 1.7 + vec3(1., .62, .34) * spot * 2.2 + glowMode + glow;
           }`,
         )
   }
-  return { material, arc, end }
+  return { material, arc, end, glow }
 }

@@ -16,6 +16,16 @@ import {
 } from '../src/game/catalog'
 import { createWorld, detachPart, guideCable, route, templates, type World, type Link } from '../src/game/world'
 import { LampSim, solve, type Run } from '../src/game/power'
+import {
+  MAINS_HZ,
+  RIPPLE_HZ,
+  arcOf,
+  chokeHenries,
+  lumenDepreciation,
+  mercuryOutput,
+  startCost,
+  strikeKick,
+} from '../src/game/physics'
 import { newPose, pose } from '../src/game/tools'
 
 function put(e: Part, sku: string) {
@@ -458,4 +468,142 @@ test('A spent lamp can never be lit, however long the gear keeps trying', () => 
       assert.equal(Math.max(...g.ends), 0, `${gear} glowed a spent electrode at step ${i}`)
     }
   }
+})
+
+test('Physics: the model uses real lamp quantities, not invented ones', () => {
+  // 4 ft 36 W T8 on its reference ballast: 103 V at 0.43 A. Voltage is a property of arc length
+  // and fill, so the T5 must need much more volts for the same length and far less current.
+  assert.deepEqual(arcOf('T8', 4), { volts: 103, amps: 0.43 })
+  assert.ok(arcOf('T5', 4).volts > arcOf('T8', 4).volts * 1.5)
+  assert.ok(arcOf('T5', 4).amps < arcOf('T8', 4).amps / 2)
+  // The ripple of a magnetic ballast is twice mains, and hum follows it.
+  assert.equal(MAINS_HZ, 50)
+  assert.equal(RIPPLE_HZ, 100)
+  // A cold tube makes a fraction of its light and a warm one is at design pressure.
+  assert.ok(mercuryOutput(0) < 0.65 && mercuryOutput(0) > 0.2)
+  assert.ok(mercuryOutput(1) > 0.98)
+  assert.ok(mercuryOutput(0.5) > mercuryOutput(0) && mercuryOutput(0.5) < 0.98)
+  // Lumen depreciation is monotone and a halophosphate lamp wears faster than a triphosphor one.
+  assert.ok(lumenDepreciation(0.5) < lumenDepreciation(0.1))
+  assert.ok(lumenDepreciation(0.5, 'Halophosphate') < lumenDepreciation(0.5, 'Triphosphor'))
+  // The same lamp on the same ballast, started by instant-start gear, loses far more emitter each
+  // time than it does on programmed gear.
+  assert.ok(startCost('instant') > startCost('programmed') * 3)
+  assert.ok(startCost('cold') > startCost('instant'))
+  // A 0.43 A break of a 1.1 H choke is worth hundreds of volts, enough to strike a 103 V arc.
+  assert.ok(strikeKick(chokeHenries, 0.43) > 400)
+})
+
+test('A worn tube goes dark at the ends instead of glowing orange', () => {
+  // The bug: a lamp near end of life showed a warm orange wash at both ends. Once the emitter is
+  // gone there is nothing left to glow; the ends blacken. Checked on both start types and at the
+  // moment the player is most likely to look, straight after switching on.
+  for (const [gear, starter] of [['choke', 'st0'], ['ei', undefined]] as const) {
+    const { run, lamp } = circuit('single', gear, 'T8-4-0-0', starter)
+    lamp.age = 0.99
+    const sim = new LampSim(13)
+    for (let i = 0; i < 60 * 30; i++) {
+      const g = sim.step(1 / 60, run())
+      const ends = Math.max(...g.ends)
+      // Whatever the lamp is doing, a spent electrode must not show hot-cathode incandescence.
+      assert.ok(ends < 0.06, `${gear} showed cathode glow ${ends.toFixed(3)} at step ${i}`)
+      // And whatever glow mode it shows must be a bead at a failed end, never a wash down the tube.
+      // What the shader draws as arc light is intensity x fill (the fraction of the tube the
+      // discharge covers), so that product is what must be dark: a bead is all a spent end gives.
+      if (g.glowEnds[0] || g.glowEnds[1])
+        assert.ok(g.intensity * g.fill < 0.06, `${gear} lit the tube (${(g.intensity * g.fill).toFixed(3)}) while glowing at an end`)
+    }
+  }
+  // A healthy lamp still glows at its ends while it preheats: the fix must not have removed that.
+  const fresh = circuit('single', 'choke', 'T8-4-0-0', 'st0')
+  const healthy = watch(fresh.run(), 3)
+  assert.ok(Math.max(...healthy.ends) > 0.1, 'a new tube still heats its cathodes')
+})
+
+test('Ends wear unevenly, so one cathode fails before the other', () => {
+  // Across the end-of-life window one end must reach glow mode before the other: a single glowing
+  // end is the classic sign of a dying tube, and it is what rectification is built on. Checked as
+  // the arc attempts to hold, because the bead only exists while the tube is not yet lit.
+  let worst = 0
+  for (const age of [0.9, 0.93, 0.95, 0.97, 0.99]) {
+    for (const seed of [3, 4, 5, 13]) {
+      const { run, lamp } = circuit('single', 'ei', 'T8-4-0-0')
+      lamp.age = age
+      const sim = new LampSim(seed)
+      for (let i = 0; i < 60 * 8; i++) {
+        const g = sim.step(1 / 60, run())
+        if (g.fill < 0.05) worst = Math.max(worst, Math.abs(g.rawGlow[0] - g.rawGlow[1]))
+      }
+    }
+  }
+  assert.ok(worst > 0.04, `the two ends should wear at different rates: ${worst.toFixed(3)}`)
+})
+
+test('Starts cost emitter, and instant start costs more than programmed start', () => {
+  // A lamp's start count is the thing it actually dies of when it is switched regularly, and the
+  // start method decides how much each ignition costs. Count the ignitions rather than the hours.
+  const cycle = (gear: string, starter?: string, cycles = 30) => {
+    const { run, lamp } = circuit('single', gear, 'T8-4-0-0', starter)
+    const sim = new LampSim(8)
+    for (let k = 0; k < cycles; k++) {
+      // On for long enough to strike and run, then off long enough for the arc to be gone.
+      for (let i = 0; i < 60 * 8; i++) sim.step(1 / 60, run())
+      for (let i = 0; i < 60 * 3; i++) sim.step(1 / 60, { ...run(), drive: 0 })
+    }
+    return { age: lamp.age, starts: lamp.starts ?? 0 }
+  }
+  const instant = cycle('ei')
+  const programmed = cycle('ep')
+  assert.equal(instant.starts, 30, 'every cycle is one ignition')
+  assert.ok(instant.age > programmed.age, `instant ${instant.age.toFixed(4)} should out-age programmed ${programmed.age.toFixed(4)}`)
+  // Thirty starts must cost something, and must not write the lamp off.
+  assert.ok(instant.age > 0.002, `thirty instant starts aged the lamp to ${instant.age.toFixed(4)}`)
+  assert.ok(instant.age < 0.2, `thirty instant starts wrote off the lamp: ${instant.age.toFixed(3)}`)
+})
+
+test('A magnetic choke ripples its light at 100 Hz and electronic gear does not', () => {
+  const rippled = circuit('single', 'choke', 'T8-4-0-0', 'st0')
+  const sim = new LampSim(2)
+  const samples: number[] = []
+  for (let i = 0; i < 60 * 20; i++) {
+    const g = sim.step(1 / 60, rippled.run())
+    if (sim.phase === 'run' && i > 60 * 12) samples.push(g.intensity * g.fill)
+  }
+  assert.ok(samples.length > 100)
+  const mean = samples.reduce((a, b) => a + b, 0) / samples.length
+  const vary = Math.max(...samples) - Math.min(...samples)
+  assert.ok(vary / mean > 0.02, `the arc should breathe on a choke: ${(vary / mean).toFixed(3)}`)
+  assert.ok(sim.detail.ripple > 0, 'the sound model is told the ripple depth')
+
+  const steady = circuit('single', 'ei', 'T8-4-0-0')
+  const s2 = new LampSim(2)
+  const flat: number[] = []
+  for (let i = 0; i < 60 * 20; i++) {
+    const g = s2.step(1 / 60, steady.run())
+    if (s2.phase === 'run' && i > 60 * 12) flat.push(g.intensity * g.fill)
+  }
+  assert.equal(s2.detail.ripple, 0, 'electronic gear runs above the ripple')
+  const flatMean = flat.reduce((a, b) => a + b, 0) / flat.length
+  assert.ok(Math.max(...flat) - Math.min(...flat) < flatMean * 0.25, 'no mains ripple on electronic gear')
+})
+
+test('A stuck starter holds both cathodes hot and never lights the tube', () => {
+  // The other cause of a tube sitting there with orange ends: the starter's contacts weld shut and
+  // the cathodes stay on full preheat with no interruption to strike. It is a fault, not a look,
+  // so it must be reachable, must show at both ends, and must never produce an arc.
+  let seen = false
+  for (let seed = 1; seed <= 40 && !seen; seed++) {
+    const { run, f } = circuit('single', 'choke', 'T8-4-0-0', 'st0')
+    const starter = f.parts.find((p) => p.sku === 'st0')!
+    starter.age = 0.95
+    const sim = new LampSim(seed)
+    let bothHot = 0
+    for (let i = 0; i < 60 * 30; i++) {
+      const g = sim.step(1 / 60, run())
+      if (g.ends[0] > 0.3 && g.ends[1] > 0.3) bothHot++
+      assert.ok(g.intensity * g.fill < 0.5, 'a stuck starter never strikes the arc')
+    }
+    if (bothHot > 60) seen = true
+  }
+  assert.ok(seen, 'a worn glow starter can weld shut')
 })
