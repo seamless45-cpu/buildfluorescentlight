@@ -1,4 +1,12 @@
 import { ballastAt, bySlot, judge, specs, starterAt, usesStarter, type Install, type Part } from './catalog'
+import {
+  endBlackening,
+  lumenDepreciation,
+  rippleDepth,
+  startCost,
+  RECTIFY_HZ,
+  RIPPLE_HZ,
+} from './physics'
 import type { World } from './world'
 
 export interface Feed {
@@ -139,6 +147,16 @@ export interface Glow {
   swirl: number
   /** Incandescent cathode glow at each end. */
   ends: [number, number]
+  /**
+   * Which ends are in glow mode rather than emitting. A cathode with no emitter left cannot pass
+   * enough electrons into the gas, so the discharge reverts to a cold-cathode glow discharge at
+   * the electrode: hundreds of volts of cathode fall, a dim orange halo, no arc down the tube.
+   * This is the real cause of a worn tube's orange ends, and it is per-end: a tube with one spent
+   * cathode glows at one end only, which is the classic symptom.
+   */
+  glowEnds: [number, number]
+  /** Glow mode at each end before the arc is taken into account: which cathodes are bare. */
+  rawGlow: [number, number]
   /** Glow discharge inside a glow-bottle starter. */
   starter: number
   /** 1 for a cold lamp, 0 once the mercury vapour pressure has built up. */
@@ -179,7 +197,28 @@ export class LampSim {
   strike = 0
   /** Set while a strike has failed, so the flash sound fires once. */
   fail = 0
-  readonly out: Glow = { intensity: 0, fill: 0, swirl: 0, ends: [0, 0], starter: 0, tint: 1, click: false, after: 0 }
+  readonly out: Glow = {
+    intensity: 0,
+    fill: 0,
+    swirl: 0,
+    ends: [0, 0],
+    glowEnds: [0, 0],
+    rawGlow: [0, 0],
+    starter: 0,
+    tint: 1,
+    click: false,
+    after: 0,
+  }
+  /**
+   * Emitter left on each cathode, 0..1, carried across starts. The two ends wear unevenly in a
+   * real lamp (one is on the earthed side of the circuit and takes more of the glow discharge),
+   * which is why end-glow is so often a single end.
+   */
+  private emit: [number, number] = [1, 1]
+  /** A glow starter whose contacts have welded shut: cathodes on, arc never struck. */
+  private stuck = false
+  /** Radiometric detail for the sound and light model: what the arc is doing below human timescales. */
+  readonly detail = { ripple: 0, rectifying: 0, cathodeFall: 0, starts: 0 }
   /**
    * Phosphor afterglow. Triphosphor lamps decay in well under a second; the old halophosphate
    * coatings linger for several seconds, which is why an old tube keeps a faint ghost after the
@@ -213,18 +252,70 @@ export class LampSim {
     this.cathode = 0.85
     this.warm = 1
     this.fill = 1
+    // Emitter is spent in proportion to hours already burnt. The two ends do not go together.
+    const spent = Math.pow(Math.max(0, age), 1.25)
+    this.emit = [Math.max(0, 1 - spent), Math.max(0, 1 - spent * 0.86)]
   }
   /** Interrupt the supply so the next step begins a fresh start. */
   restart() {
     this.begin('off')
     this.tries = 0
   }
+  /**
+   * How far each cathode is through its emitter. Returns per end: 0 = the coil still emits
+   * thermionically, 1 = the coating is gone and the electrode runs in glow mode.
+   */
+  private wearCathodes(age: number, run: Run, starts = run.lamp?.starts ?? 0) {
+    const spec = specs[run.lamp!.sku],
+      brand = spec.brand
+    // Hours and starts both eat the coating. Instant-start gear takes a bite per ignition, which is
+    // the dominant loss for a lamp switched on and off a lot.
+    //
+    // Loss is *not* linear in hours. As the coating thins, the discharge reaches bare tungsten and
+    // sputters it faster, so a lamp holds its output for most of its life and then fails quickly.
+    // The cube captures that: at 70% of rated life a tube has lost little, at 95% the cathodes are
+    // nearly bare, which is exactly when real tubes start to blink and blacken.
+    const hours = Math.pow(Math.max(0, age), 3)
+    const fromStarts = Math.min(1, starts / 9000)
+    const base = Math.min(1, hours * 0.92 + fromStarts * 0.55)
+    const bias = brand?.bias ?? 1
+    // The two ends do not wear together. One electrode carries more of the discharge: in a preheat
+    // circuit one filament sits on the earthed side of the supply, and in any tube one end runs
+    // slightly hotter. That end loses its coating first, which is why "one end glows and the other
+    // does not" is the classic sign of a dying lamp. The difference grows through life and closes
+    // again at the very end, when both coils are bare and the lamp can no longer strike at all.
+    const life = Math.max(0, Math.min(1, (age - 0.35) / 0.6))
+    const skew = (0.15 * Math.sin(Math.PI * life) + 0.07 * life) * bias
+    const a = Math.min(1, base + (this.side ? skew : -skew))
+    const b = Math.min(1, base + (this.side ? -skew : skew))
+    // What is left on each coil, which the light model and the sound model both read.
+    this.emit = [1 - a, 1 - b]
+    return [a, b] as const
+  }
+  /** Charge the lamp for one ignition, in emitter. Called once when the arc first holds. */
+  private chargeStart(run: Run) {
+    const gear = specs[run.gear!.sku]
+    const kind = gear.kind === 'electronic' ? (gear.start === 'Instant' ? 'instant' : 'programmed') : usesStarter(gear) ? 'preheat' : 'cold'
+    const lamp = run.lamp!
+    const cost = startCost(kind)
+    // Starts are counted on the part, so they survive a save, and the cost scales the same way the
+    // hours do: an instant-start lamp on a 2-hour duty cycle is dead in a couple of thousand starts.
+    lamp.starts = (lamp.starts ?? 0) + 1
+    const spec = specs[lamp.sku]
+    lamp.age = Math.min(1, lamp.age + cost / Math.max(0.35, spec.brand?.life ?? 1))
+    this.detail.starts = lamp.starts
+  }
   step(dt: number, run: Run, reduced = false): Glow {
     const o = this.out
+    // A lamp that stops being driven must stop looking driven. These are reset here rather than
+    // left to the branch below, so no path can leave a stale glow or a stale arc on the glass.
+    o.glowEnds = [0, 0]
+    o.rawGlow = [0, 0]
     o.click = false
     const ease = (rate: number) => 1 - Math.exp(-dt * rate)
     if (!run.drive || !run.lamp || !run.gear) {
       this.begin('off')
+      this.stuck = false
       this.tries = 0
       this.fill = 0
       // A dead lamp cannot glow: the arc does not exist, so there is nothing to pump the coating.
@@ -236,9 +327,14 @@ export class LampSim {
       // Feed nothing: with no arc there is nothing to pump the coating, so it only fades.
       this.after = this.decay(dt, 0)
       o.after = this.after
-      // Electrodes stay dull red for a moment after the arc is interrupted.
-      // Only the last of the heat shows, and only while the coil is still cooling.
-      o.ends[0] = o.ends[1] = Math.max(0, this.cathode - 0.72) * 1.6
+      // Electrodes stay dull red for a moment after the arc is interrupted, and only the intact
+      // ones: a cathode with no emitter left has nothing to heat to incandescence.
+      const spent = run.lamp ? this.wearCathodes(run.lamp.age, run) : ([0, 0] as const)
+      const warm = Math.max(0, this.cathode - 0.72) * 1.6
+      o.ends[0] = spent[0] > 0.5 ? 0 : warm
+      o.ends[1] = spent[1] > 0.5 ? 0 : warm
+      // With no arc in it there is no gas left to strike, so glow mode cannot persist after the
+      // supply is interrupted. It goes dark with the rest of the lamp.
       this.busy = this.cathode > 0.62 || this.after > 0.004
       return o
     }
@@ -272,7 +368,12 @@ export class LampSim {
       if (reduced) this.begin('spread', 0.5)
       else if (pre) timed ? this.begin('preheat', preheat()) : this.begin('glow', glowTime())
       else if (b.start === 'Rapid') this.begin('preheat', magnetic ? 0.32 : 0.2)
-      else if (b.start === 'Instant') this.begin('spread', magnetic ? 0.07 : 0.03)
+      else if (b.start === 'Instant') {
+        // Instant-start gear applies its 600 V open-circuit voltage to a cold lamp and the arc
+        // holds with no preheat at all. This is the expensive way to start a tube.
+        this.chargeStart(run)
+        this.begin('spread', magnetic ? 0.07 : 0.03)
+      }
       else if (b.start === 'Programmed') this.begin('preheat', 1.05 + 0.35 * wear)
       else if (b.start === 'Soft preheat') this.begin('preheat', 0.65)
       else this.begin('preheat', 0.1)
@@ -291,13 +392,20 @@ export class LampSim {
         this.bimetal += (1 - this.bimetal) * ease(3)
         this.cathode -= this.cathode * ease(0.7)
         if (this.t >= this.hold) {
-          // Worn contacts occasionally weld shut and overheat the cathodes.
+          // A worn starter's contacts can weld shut. The cathodes then stay on full preheat and
+          // never get their strike pulse, so the tube glows continuously at both ends and never
+          // lights: the classic stuck-starter fault, and hard on both the lamp and the choke.
           const stuck = stAge > 0.7 && this.rnd() < stAge - 0.55
+          this.stuck = stuck
           this.begin('preheat', stuck ? 2 + 2 * this.rnd() : 0.45 + 0.55 * this.rnd())
         }
         break
       case 'preheat':
         this.cathode += (1 - this.cathode) * ease(pre ? 2.2 : 3.2)
+        // Welded contacts hold the cathodes at full heat and never interrupt the choke, so there is
+        // no strike at all. The lamp sits there with both ends glowing until something is done; the
+        // cathode temperature is applied below, from `stuck`, along with the rest of the output.
+        if (this.stuck) break
         if (this.t >= this.hold) {
           if (pre) {
             // The contact opens and the choke delivers its inductive kick.
@@ -312,13 +420,21 @@ export class LampSim {
               0.2 * wear +
               (timed ? 0.35 : 0) +
               (ease2 - 1) * 0.6
-            if (eol) chance = 0.8
-            if (this.rnd() < chance) this.begin('spread', 0.12)
-            else {
+            // A lamp with no emitter left cannot carry an arc at all. It flashes, and the glow
+            // starter keeps trying, which is exactly the flicker a dying tube makes.
+            if (eol) chance = Math.min(chance, 0.34)
+            if (this.rnd() < chance) {
+              // The arc is about to hold, so this ignition has cost the cathodes some emitter.
+              this.chargeStart(run)
+              this.begin('spread', 0.12)
+            } else {
               this.begin('flash', 0.05 + 0.07 * this.rnd())
               this.fill = 0.25 + 0.6 * this.rnd()
             }
-          } else this.begin('spread', rapid ? (magnetic ? 0.75 : 0.4) : b.start === 'Programmed' ? 0.22 : 0.3)
+          } else {
+            this.chargeStart(run)
+            this.begin('spread', rapid ? (magnetic ? 0.75 : 0.4) : b.start === 'Programmed' ? 0.22 : 0.3)
+          }
         }
         break
       case 'flash':
@@ -347,6 +463,7 @@ export class LampSim {
         break
       case 'lockout':
         this.fill = 0
+        this.stuck = false
         this.cathode -= this.cathode * ease(1.4)
     }
 
@@ -363,23 +480,49 @@ export class LampSim {
       return o
     }
     const cold = 1 - this.warm
+    // What the lamp is doing *electrically* right now, from the wear on each cathode.
+    //
+    // A cathode emits thermionically only while its coating is intact. Once the emitter is gone the
+    // discharge runs in glow mode at that electrode instead: hundreds of volts of cathode fall, a
+    // dim orange bead on the coil, and no arc leaving it. That is the orange end-glow a failing tube
+    // shows, and it is per-end because the two cathodes do not wear at the same rate. `wearCathodes`
+    // returns loss, so a coil is in glow mode once most of the coating has gone. A tube at the very
+    // end of its life has both ends there: it goes dark along its length and shows a bead at each
+    // electrode while it keeps trying to strike, which is exactly what a dying tube does.
+    const spark = this.wearCathodes(age, run)
+    const glowEnds: [number, number] = [spark[0] > 0.75 ? Math.min(1, spark[0]) : 0, spark[1] > 0.75 ? Math.min(1, spark[1]) : 0]
+    // A tube with both cathodes failed cannot carry an arc at all; one failed cathode rectifies.
+    const rectifying = glowEnds[0] > 0.5 !== glowEnds[1] > 0.5 ? 1 : glowEnds[0] > 0.5 ? 2 : 0
+    // Lumen depreciation from hours, plus the dead phosphor in the blackened end bands.
+    const eaten = lumenDepreciation(age, spec.phosphor)
+    const bandLoss = 1 - Math.min(0.42, endBlackening(age, lamp.starts ?? 0, brand?.bias ?? 1) * 0.5)
     const rated =
       run.drive *
       (spec.phosphor === 'Halophosphate' ? 0.82 : spec.phosphor === 'Specialty' ? 0.7 : 1) *
       // Lumen output for the same arc: some coatings are simply brighter.
       (spec.brand?.light ?? 1) *
-      (1 - 0.42 * age - 0.19 * wear)
-    // Cathode glow needs emitter left on the coil. Past about 80% of life the coating is mostly
-    // gone, so the ends stop glowing orange long before the lamp itself gives up.
-    const emitter = Math.max(0, 1 - Math.max(0, age - 0.72) / 0.24)
-    const heat = Math.max(0, (this.cathode - 0.25) / 0.75) * emitter
-    // Output climbs as the tube wall warms and mercury vapour pressure rises.
+      eaten *
+      bandLoss *
+      (1 - 0.19 * wear) *
+      // An arc fed by cathodes that are nearly out of emitter cannot be as bright: the electrodes
+      // are in glow mode for part of every cycle and the discharge is starved.
+      (0.76 + 0.24 * Math.max(this.emit[0], this.emit[1]))
+    // Cathode incandescence: a driven filament glows dull red and near-white at the coil centre.
+    // Only a coil with emitter left can do it (a spent one shows glow mode instead), and welded
+    // starter contacts hold both filaments at full heat for as long as they are stuck.
+    const heat = this.stuck ? 1 : Math.max(0, (this.cathode - 0.25) / 0.75)
+    // Output climbs as the tube wall warms and mercury vapour pressure rises. A cold tube makes a
+    // fraction of its light; the same curve is used by the shader's cold-tint.
     const steady = 1 - (spec.tube === 'T5' ? 0.5 : 0.38) * cold
     let level = 0,
       swirl = 0,
       starter = 0,
       ends = 0,
       fill = this.fill
+    // Magnetic gear modulates its light at twice mains: the arc goes out at every current zero and
+    // is restruck by the rising voltage. Worn lamps have a higher reignition voltage and so a
+    // deeper dip. This is the 100 Hz flicker people see on cheap fluorescent fittings.
+    const ripple = magnetic && !reduced ? rippleDepth(wear, age) : 0
     switch (this.phase) {
       case 'glow':
         starter = 1
@@ -417,14 +560,20 @@ export class LampSim {
       case 'run':
         level = steady
         if (magnetic && !reduced) {
-          // Mains ripple only becomes obvious through worn gear.
-          level *= 1 - (0.004 + 0.04 * wear) * Math.sin(628.3 * this.clock)
+          // The arc dies at every mains zero crossing. A healthy choke at full current holds most
+          // of the output through the gap; a tired lamp restrikes late and dips hard.
+          level *= 1 - ripple * (0.5 + 0.5 * Math.sin(2 * Math.PI * RIPPLE_HZ * this.clock - Math.PI / 2))
           if (b.start === 'Instant' && this.t < 0.22) {
             // Cold-cathode strike: the electrodes sputter until they reach emission temperature.
             level *= 1 - 0.3 * Math.abs(Math.sin(this.clock * 67))
             ends = 0.5 * (1 - this.t / 0.22)
           }
         }
+        // One spent cathode makes the lamp rectify: it conducts on alternate half-cycles, so the
+        // light falls at mains frequency rather than twice mains, which the eye reads as violent
+        // flicker. Both spent cathodes mean there is no arc at all.
+        if (rectifying === 1) level *= 0.42 + 0.58 * (0.5 + 0.5 * Math.sin(2 * Math.PI * RECTIFY_HZ * this.clock))
+        else if (rectifying === 2) level *= 0.06
         if (tired > 0.76 && !reduced && Math.sin(this.clock * 6 + this.side) > 0.945) level *= 0.53
         swirl = reduced
           ? 0
@@ -432,11 +581,27 @@ export class LampSim {
               0.8,
               cold * (magnetic ? 0.45 : 0.16) + (age > 0.8 ? 0.3 : 0) + (run.drive < 0.3 ? (0.3 - run.drive) * 1.2 : 0),
             )
-        // Worn electrodes glow less, not more: the emitter is what glows.
-        if (eol) ends *= 0.35
+        // A running arc keeps the cathodes hot; that glow is the emitter burning, and it stops when
+        // the emitter is gone.
+        ends *= 0.84
     }
+    // How much of the visible tube the arc actually covers. A glow-mode electrode has no arc
+    // leaving it, so the discharge only reaches in from whichever end is still emitting.
+    if (rectifying === 1) fill *= 0.86
+    // Even before a cathode fails outright, a patchy one injects fewer electrons, so the bright
+    // part of the arc stops short of that electrode. `emit` is what is left on each coil.
+    if (this.phase === 'run') fill *= 0.72 + 0.28 * Math.max(this.emit[0], this.emit[1])
     o.intensity = rated * level
     o.fill = level > 0 ? fill : 0
+    // Glow mode and an arc cannot share an electrode. As soon as the discharge has spread past the
+    // first fifth of the tube the beads are out, so a worn lamp that does briefly manage to strike
+    // reads as a flash and not as a flash behind two orange dots.
+    const bead = Math.max(0, 1 - fill / 0.2)
+    o.glowEnds = [glowEnds[0] * bead, glowEnds[1] * bead]
+    o.rawGlow = glowEnds
+    this.detail.ripple = ripple
+    this.detail.rectifying = rectifying
+    this.detail.cathodeFall = glowEnds[0] > 0 || glowEnds[1] > 0 ? 180 : 12
     // The coating holds light only while the arc is running; a lamp that fails to strike leaves a
     // black tube, not a glowing one. What is left then fades at the phosphor's own rate.
     this.after = this.decay(dt, this.phase === 'run' || this.phase === 'spread' ? o.intensity : 0, spec)
@@ -445,7 +610,10 @@ export class LampSim {
     o.tint = cold
     o.ends[0] = o.ends[1] = ends
     o.after = this.after
-    // Only the cathode that has lost its emitter overheats in a failing lamp.
+    // The incandescent glow belongs to the intact cathodes only; a spent one shows glow mode
+    // instead, which the shader draws separately so the two are never confused.
+    if (glowEnds[0] > 0.5) o.ends[0] = 0
+    if (glowEnds[1] > 0.5) o.ends[1] = 0
     if (eol && this.phase === 'run') o.ends[1 - this.side] = 0
     // A lockout returned above: past that point the lamp is running or trying to.
     this.busy =

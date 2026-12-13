@@ -254,11 +254,14 @@ export class Illumination {
         // that has just been switched off keeps the phosphor's own fade, then goes fully dark.
         rig.arc.value.set(g.intensity * (special ? 1.56 : 3.7), g.fill, g.swirl, now % 628)
         rig.end.value.set(g.ends[0], g.ends[1], Math.min(1, lamp.age * lamp.age * 0.94), g.after)
+        // Glow mode at a spent cathode. It is drawn only for the ends that have actually lost their
+        // emitter, so a worn lamp reads as one or two small orange beads, never as a lit tube.
+        rig.glow.value.set(g.glowEnds[0], g.glowEnds[1])
         if (rig.starter) rig.starter.opacity = g.starter * (0.62 + 0.38 * Math.sin(now * 83 + rig.index * 2))
         // Light that is going out still has to be drawn: the afterglow fade and the cooling
         // electrodes are a visible change, and without this the loop idles and leaves a frozen
         // glow on the glass until the next repaint.
-        if (g.after > 0.004 || g.ends[0] > 0.004 || g.ends[1] > 0.004) busy = true
+        if (g.after > 0.004 || g.ends[0] > 0.004 || g.ends[1] > 0.004 || g.glowEnds[0] || g.glowEnds[1]) busy = true
         const out = g.intensity * g.fill
         // Halo follows the lit arc and the afterglow, but never a spent, dead lamp.
         rig.halo.opacity = lamp.age >= 1 ? 0 : Math.min(0.37, (out + 0.34 * g.after) * 0.29)
@@ -301,12 +304,12 @@ export class Illumination {
         if (run.drive && speed > 0) {
           const hours = (dt * speed) / 3600,
             alive = lamp.age < 1
-          // Every start costs a little emitter, on top of burning hours.
+          // Every start costs emitter, but that is charged by LampSim itself, from the start method
+          // and into the lamp's own start count. Charging it here too would bill a lamp twice for
+          // one ignition, and make the difference between instant and programmed start vanish.
           lamp.age = Math.min(
             1,
-            lamp.age +
-              (hours * (ts.brand ? 1 / ts.brand.life : 1)) / (ts.phosphor === 'Triphosphor' ? 22000 : 10000) +
-              (g.click ? 0.00008 : 0),
+            lamp.age + (hours * (ts.brand ? 1 / ts.brand.life : 1)) / (ts.phosphor === 'Triphosphor' ? 22000 : 10000),
           )
           if (run.gear) run.gear.age = Math.min(1, run.gear.age + hours / (35000 * specs[run.gear.sku].lamps!))
           if (run.starter) run.starter.age = Math.min(1, run.starter.age + hours / 16500)

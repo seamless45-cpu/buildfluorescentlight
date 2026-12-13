@@ -1,250 +1,384 @@
-// Builds the recorded sound set in public/sounds/ from physical models of the real thing.
+// Builds the sound set in public/sounds/ from physical models of the real thing.
 //
-// The page used to make its noises from bare oscillators, which sound like a test tone. These are
-// synthesised as sampled waveforms (struck metal, contactor clack, mains hum, starter discharge,
-// sputtering electrodes, room tone) with noise, resonances and envelopes, then encoded to Opus in
-// WebM. They are real audio samples at run time: decode once, play from a buffer.
+// The clips are short sampled waveforms of struck metal, contactor clacks, a ballast hum, a glow
+// starter's discharge, sputtering electrodes and room tone, all synthesised with noise, resonant
+// modes and envelopes, then written as WAV. At run time they are decoded once and played from
+// buffers through a Web Audio graph (src/game/audio.ts), which adds the room and the panners.
+//
+// Three things matter more than any individual sound:
+//
+//  1. Bandwidth. These are 48 kHz, so there is real air above 5 kHz. The old set was 11 kHz, which
+//     is why everything sounded like a walkie-talkie no matter what shape the model had.
+//  2. Loudness. Each clip is normalised to a target *RMS*, not peak, so a starter tick stays a
+//     tick and a struck arc stays a hit. Peak normalisation is what made the set annoying: quiet
+//     detail cues were being lifted to full scale. A peak ceiling still guards the transients.
+//  3. Weight. Fast, bright partials alone read as a click. Every mechanical cue gets a low body
+//     mode, and every noise cue gets a low-mid band, because that is what makes a sound feel like
+//     an object rather than a mouse click.
 //
 // Run with: node scripts/sounds.mjs
-import { mkdir, writeFile, readFile } from 'node:fs/promises'
-import { deflateRawSync, crc32 } from 'node:zlib'
+import { mkdir, writeFile } from 'node:fs/promises'
 
-const rate = 11025
-const out = new URL('../public/sounds/', import.meta.url)
+const rate = 48000
 
-// Deterministic noise so rebuilds are reproducible.
-let seed = 0x2f6e2b1
-const rnd = () => {
-  seed = (seed + 0x6d2b79f5) >>> 0
-  let t = seed
-  t = Math.imul(t ^ (t >>> 15), t | 1)
-  t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
-  return (((t ^ (t >>> 14)) >>> 0) / 4294967296) * 2 - 1
+// ---------------------------------------------------------------------------------------------
+// Deterministic noise. One stream per channel, seeded from the clip name, so a rebuild is bit for
+// bit identical but the two channels are decorrelated: that is what gives the set its width.
+function hash(text) {
+  let h = 0x811c9dc5
+  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193)
+  return h >>> 0
 }
-const noise = () => rnd()
-// Pink-ish noise for room tone and airflow.
-let pink = 0
-const pinkNoise = () => {
-  pink = pink * 0.985 + rnd() * 0.12
-  return pink
+class Chan {
+  constructor(seed) {
+    this.seed = seed >>> 0
+    this.pink = 0
+    this.brown = 0
+    this.filters = new Map()
+  }
+  rnd() {
+    this.seed = (this.seed + 0x6d2b79f5) >>> 0
+    let t = this.seed
+    t = Math.imul(t ^ (t >>> 15), t | 1)
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+    return (((t ^ (t >>> 14)) >>> 0) / 4294967296) * 2 - 1
+  }
+  n() {
+    return this.rnd()
+  }
+  /** Pink-ish: equal energy per octave, which is what room air and arc noise actually sounds like. */
+  p() {
+    this.pink = this.pink * 0.985 + this.rnd() * 0.12
+    return this.pink
+  }
+  /** Brown: integrated noise, the rumble under everything. */
+  b() {
+    this.brown = (this.brown + this.rnd() * 0.02) * 0.9995
+    return this.brown
+  }
+  f(kind, cut, q = 0.707) {
+    const key = `${kind}:${cut.toFixed(1)}:${q}`
+    let filter = this.filters.get(key)
+    if (!filter) {
+      filter = biquad(kind, cut, q)
+      this.filters.set(key, filter)
+    }
+    return filter
+  }
+  lp(cut) {
+    return this.f('lp', cut)
+  }
+  hp(cut) {
+    return this.f('hp', cut)
+  }
+  bp(cut, q = 1) {
+    return this.f('bp', cut, q)
+  }
 }
-const clamp = (v, a = -1, b = 1) => Math.min(b, Math.max(a, v))
-// Simple one-pole low pass, used to shape metal and motor noise.
-const lowpass = (cut) => {
-  const a = Math.exp(-2 * Math.PI * (cut / rate))
-  let y = 0
-  return (x) => (y = x * (1 - a) + y * a)
-}
-const highpass = (cut) => {
-  const a = Math.exp(-2 * Math.PI * (cut / rate))
-  let y = 0,
-    x1 = 0
+/** RBJ biquad, normalised so a 0 dB gain at the centre. */
+function biquad(kind, cut, q) {
+  const w = (2 * Math.PI * Math.min(cut, rate * 0.45)) / rate
+  const cos = Math.cos(w),
+    sin = Math.sin(w),
+    alpha = sin / (2 * q)
+  let b0, b1, b2
+  if (kind === 'lp') {
+    b0 = (1 - cos) / 2
+    b1 = 1 - cos
+    b2 = (1 - cos) / 2
+  } else if (kind === 'hp') {
+    b0 = (1 + cos) / 2
+    b1 = -(1 + cos)
+    b2 = (1 + cos) / 2
+  } else {
+    b0 = alpha
+    b1 = 0
+    b2 = -alpha
+  }
+  const a0 = 1 + alpha,
+    a1 = -2 * cos,
+    a2 = 1 - alpha
+  let x1 = 0,
+    x2 = 0,
+    y1 = 0,
+    y2 = 0
   return (x) => {
-    y = a * (y + x - x1)
+    const y = (b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2) / a0
+    x2 = x1
     x1 = x
+    y2 = y1
+    y1 = y
     return y
   }
 }
-const bandpass = (cut, q = 6) => {
-  const w = (2 * Math.PI * cut) / rate,
-    alpha = Math.sin(w) / (2 * q)
-  let b0, b2, a0, a1, a2
-  const norm = 1 + alpha
-  b0 = alpha / norm
-  b2 = -alpha / norm
-  a0 = 1
-  a1 = (-2 * Math.cos(w)) / norm
-  a2 = (1 - alpha) / norm
-  let x1 = 0, x2 = 0, y1 = 0, y2 = 0
-  return (x) => {
-    const y = b0 * x + b2 * x2 - a1 * y1 - a2 * y2
-    x2 = x1; x1 = x
-    y2 = y1; y1 = y
-    return y * a0
-  }
+const clamp = (v, a = -1, b = 1) => Math.min(b, Math.max(a, v))
+/** A sum of damped modes. `t60` is seconds to -60 dB, which is how a real object rings. */
+function modes(t, partials, level = 1) {
+  let v = 0
+  for (const [f, a, t60] of partials) v += Math.sin(2 * Math.PI * f * t) * a * Math.exp((-6.9078 * t) / t60)
+  return v * level
 }
-// Struck metal: a handful of inharmonic partials with different decays.
-function metal(hits, partials, dur, gain = 1) {
-  return (t) => {
-    let v = 0
-    for (const h of hits) {
-      const d = t - h.at
-      if (d < 0 || d > dur) continue
-      for (const [f, a, k] of partials) v += Math.sin(2 * Math.PI * f * d + h.phase) * a * Math.exp(-k * d)
-      v += noise() * 0.35 * Math.exp(-260 * d) // contact transient
-    }
-    return v * gain * Math.min(1, t * 4000)
-  }
-}
-const write = (name, seconds, fn) => {
-  const n = Math.round(rate * seconds)
-  const data = new Float32Array(n)
-  // Two-pole low pass at 4.6 kHz keeps the clatter from aliasing at this sample rate.
-  const a = Math.exp(-2 * Math.PI * (4600 / rate))
-  let y1 = 0,
-    y2 = 0
-  for (let i = 0; i < n; i++) {
-    const t = i / rate
-    y1 = fn(t) * (1 - a) + y1 * a
-    y2 = y1 * (1 - a) + y2 * a
-    data[i] = y2
-  }
-  // Normalise to -1.5 dBFS and fade the tail so loops and one-shots never click.
-  let peak = 0
-  for (let i = 0; i < n; i++) peak = Math.max(peak, Math.abs(data[i]))
-  const g = peak > 0 ? Math.min(0.84 / peak, 24) : 1
-  const fade = Math.min(n, Math.round(rate * 0.012))
-  const pcm = Buffer.alloc(n * 2)
-  for (let i = 0; i < n; i++) {
-    let v = clamp(data[i] * g)
-    if (i > n - fade) v *= (n - i) / fade
-    if (i < 24) v *= i / 24
-    pcm.writeInt16LE(Math.round(v * 32767), i * 2)
-  }
-  return { name, pcm, n }
-}
+const env = (t, attack, decay) => Math.min(1, t / attack) * Math.exp(-t / decay)
+/** Closing window over the last `tail` seconds, so a clip ends in silence instead of a click. */
+const tail = (t, duration, tailLength = 0.02) => Math.min(1, Math.max(0, (duration - t) / tailLength))
 
+// ---------------------------------------------------------------------------------------------
+// Clips.
+//
+// `rms` is the target level of the whole clip. Loudness differences between clips are deliberate:
+// the switch is a foreground cue, the room is a bed, and the arc's own sputter sits between them.
 const clips = []
-// A switch is thrown: sharp contactor clack plus the plastic body ringing.
-clips.push(write('switch-on', 0.22, (t) => {
-  const clack = metal([{ at: 0.004, phase: 0.3 }], [[820, 0.5, 34], [1460, 0.32, 44], [2600, 0.2, 60], [4100, 0.12, 90]], 0.08, 1)
-  return clack(t) + (t > 0.055 ? metal([{ at: 0.055, phase: 1.1 }], [[640, 0.22, 60], [2400, 0.12, 95]], 0.05, 0.6)(t) : 0) + noise() * Math.exp(-90 * t) * 0.5
-}))
-clips.push(write('switch-off', 0.2, (t) => {
-  const clack = metal([{ at: 0.003, phase: 2 }], [[560, 0.55, 30], [1180, 0.3, 46], [3100, 0.14, 80]], 0.09, 1)
-  return clack(t) + noise() * Math.exp(-70 * t) * 0.35
-}))
-// Dimmer detents: a small ratchet, several clicks in a row.
-clips.push(write('knob', 0.16, (t) => metal([{ at: 0.002, phase: 0 }, { at: 0.048, phase: 2.4 }, { at: 0.096, phase: 4.1 }], [[1800, 0.42, 130], [3600, 0.24, 190], [6200, 0.1, 260]], 0.02, 1)(t)))
-// Starter contact opening: a relay tick with the choke's kick behind it.
-clips.push(write('starter-click', 0.24, (t) => {
-  const tick = metal([{ at: 0.002, phase: 0.7 }], [[1200, 0.4, 150], [2900, 0.28, 220], [5600, 0.14, 320]], 0.015, 1)
-  const kick = t < 0.09 ? Math.sin(2 * Math.PI * (150 - 900 * t) * t) * Math.exp(-24 * t) * 0.5 : 0
-  return tick(t) + kick + noise() * Math.exp(-180 * t) * 0.3
-}))
-// Gas discharge in a glow bottle: hiss, with the bimetal's faint buzz.
-clips.push(write('starter-glow', 0.7, (t) => {
-  const hiss = highpass(2400)(noise()) * 0.32 * (0.5 + 0.5 * Math.sin(2 * Math.PI * 3.1 * t + 1))
-  const buzz = Math.sin(2 * Math.PI * 100 * t) * 0.06 * (0.6 + 0.4 * Math.sin(2 * Math.PI * 7 * t))
-  return (hiss + buzz) * Math.min(1, t * 50) * Math.min(1, (0.7 - t) * 60)
-}))
-// Mains transformer hum: 100 Hz with its harmonics, slightly beating, plus winding buzz.
-clips.push(write('hum-loop', 2, (t) => {
-  const f = 100 + 0.4 * Math.sin(2 * Math.PI * 0.21 * t)
-  let v = 0
-  for (const [m, a] of [[1, 0.5], [2, 0.26], [3, 0.16], [4, 0.09], [5, 0.05], [6, 0.03]])
-    v += Math.sin(2 * Math.PI * f * m * t + m * 0.7) * a
-  v *= 0.72 + 0.28 * Math.sin(2 * Math.PI * 0.13 * t)
-  return v * 0.55 + lowpass(700)(noise()) * 0.12
-}))
-// Old magnetic choke: a heavier, irregular hum with an audible buzz on the peaks.
-clips.push(write('choke-loop', 2, (t) => {
-  const f = 100 + 1.4 * Math.sin(2 * Math.PI * 0.31 * t)
-  let v = 0
-  for (const [m, a] of [[1, 0.4], [2, 0.3], [3, 0.22], [5, 0.12], [7, 0.06]])
-    v += Math.sin(2 * Math.PI * f * m * t + m * 1.3) * a
-  const rattle = Math.abs(Math.sin(2 * Math.PI * f * 0.5 * t)) > 0.985 ? noise() * 0.35 : 0
-  return v * 0.5 + rattle + highpass(1500)(noise()) * 0.05
-}))
-// Electrode sputtering: irregular crackles as the emitter boils off the cathode.
-clips.push(write('sputter', 1.2, (t) => {
-  let v = noise() * 0.1
-  if (rnd() < 0.0035) v += noise() * 0.7
-  const arc = Math.sin(2 * Math.PI * 100 * t) * 0.05 * (0.4 + 0.6 * Math.abs(Math.sin(2 * Math.PI * 0.7 * t)))
-  return (v + arc) * Math.min(1, t * 30) * Math.min(1, (1.2 - t) * 12)
-}))
-// Lamp strike: the arc snaps on with a metallic ping from the tube and a thump in the choke.
-clips.push(write('strike', 0.6, (t) => {
-  const snap = t < 0.04 ? noise() * Math.exp(-160 * t) * 0.9 : 0
-  const ping = metal([{ at: 0.004, phase: 0.2 }], [[1750, 0.22, 12], [3400, 0.12, 18], [5200, 0.07, 26]], 0.5, 0.5)(t)
-  const thump = t < 0.3 ? Math.sin(2 * Math.PI * (70 - 90 * t) * t) * Math.exp(-11 * t) * 0.55 : 0
-  return snap + ping + thump
-}))
-// A failed strike: the arc tries, chatters and drops out.
-clips.push(write('flash', 0.5, (t) => {
-  const chatter = (Math.sin(2 * Math.PI * 47 * t) > 0 ? 1 : 0) * Math.sin(2 * Math.PI * 100 * t) * 0.2 * Math.exp(-5 * t)
-  return noise() * 0.25 * Math.exp(-16 * t) + chatter + (t < 0.02 ? noise() * 0.7 : 0)
-}))
-// A lamp reaching end of life: a 100 Hz flicker buzz that comes and goes.
-clips.push(write('flicker', 1.5, (t) => {
-  const gate = Math.sin(2 * Math.PI * 5.3 * t + Math.sin(2 * Math.PI * 1.1 * t)) > 0.2 ? 1 : 0.12
-  return (Math.sin(2 * Math.PI * 100 * t) * 0.18 + noise() * 0.08) * gate * Math.min(1, t * 20)
-}))
-// Picking up a metal fitting: a light rattle and a short scrape.
-clips.push(write('pickup', 0.34, (t) => {
-  const rattle = metal(
-    [{ at: 0.01, phase: 0.4 }, { at: 0.055, phase: 1.9 }, { at: 0.098, phase: 3.3 }],
-    [[1400, 0.3, 70], [2350, 0.24, 95], [3900, 0.16, 140], [6100, 0.08, 200]],
-    0.06, 0.8,
-  )(t)
-  const scrape = bandpass(2200, 1.4)(noise()) * Math.max(0, Math.min(1, (t - 0.12) * 8) * Math.min(1, (0.32 - t) * 8)) * 0.5
-  return rattle + scrape
-}))
-// Fitting a part: a solid click as the contacts seat, then the tool's small tick.
-clips.push(write('fit', 0.26, (t) => {
-  const seat = metal([{ at: 0.004, phase: 0.9 }], [[900, 0.4, 55], [1750, 0.3, 78], [3300, 0.16, 120]], 0.05, 0.9)
-  const tick = metal([{ at: 0.13, phase: 2.7 }], [[2600, 0.25, 180], [5200, 0.12, 260]], 0.02, 0.7)
-  return seat(t) + tick(t)
-}))
-// Dropping something: a clatter that settles.
-clips.push(write('drop', 0.55, (t) => {
-  const bounces = [{ at: 0.006 }, { at: 0.087 }, { at: 0.148 }, { at: 0.192 }, { at: 0.226 }]
-  let v = 0
-  bounces.forEach((h, i) => {
-    v += metal([{ at: h.at, phase: i * 1.7 }], [[720 + i * 60, 0.42, 44], [1650 + i * 90, 0.26, 66], [3100, 0.14, 100]], 0.07, 1 / (1 + i * 0.7))(t)
-  })
-  return v + noise() * Math.exp(-300 * Math.max(0, t - 0.006)) * 0.3
-}))
-// Wire being pulled through a conduit and seated: friction hiss and a small snap.
-clips.push(write('wire', 0.45, (t) => {
-  const rub = bandpass(1500, 0.9)(noise()) * Math.min(1, t * 12) * Math.max(0, 1 - t / 0.36) * 0.55
-  const snap = t > 0.3 ? noise() * Math.exp(-90 * (t - 0.3)) * 0.5 : 0
-  return rub + snap
-}))
-// Room tone: the building's air handling, very low level, seamless when looped.
-const rn = Math.round(rate * 2)
-const room = new Float32Array(rn)
-{
-  const lp = lowpass(340), hp = highpass(40)
-  for (let i = 0; i < rn; i++) room[i] = hp(lp(pinkNoise())) * 0.5
-  // Crossfade the tail into the head so the loop has no seam.
-  const fade = Math.round(rate * 0.35)
-  for (let i = 0; i < fade; i++) {
-    const k = i / fade
-    room[i] = room[i] * k + room[rn - fade + i] * (1 - k)
-  }
-}
-clips.push({ name: 'room-loop', pcm: Buffer.from(room.buffer, room.byteOffset, room.byteLength), n: rn, pre: true })
 
-await mkdir(out, { recursive: true })
-const results = []
-for (const c of clips) {
-  if (c.pre) {
-    let peak = 0
-    for (let i = 0; i < c.n; i++) peak = Math.max(peak, Math.abs(c.pcm.readInt16LE(i * 2) / 32767))
-    const g = peak > 0 ? 0.5 / peak : 1
-    for (let i = 0; i < c.n; i++) c.pcm.writeInt16LE(Math.round((c.pcm.readInt16LE(i * 2) / 32767) * g * 32767), i * 2)
+/**
+ * Render one clip. Each channel is synthesised independently (same model, different noise), and a
+ * looping clip is rendered with extra tail that is folded back into the head, so it repeats with no
+ * seam at all: no crossfade, no click, no audible "start of loop" pulse.
+ */
+function write(name, seconds, model, { channels = 2, loop = false, rms = 0.1, peakLimit = 0.92 } = {}) {
+  const fold = loop ? Math.round(rate * 0.35) : 0
+  const n = Math.round(rate * seconds)
+  const total = n + fold
+  const buffers = []
+  // Every source is mono. A stereo clip cannot be panned by the graph, and the room convolution
+  // already produces a wide image from a point source; baking width into the file throws that away.
+  channels = 1
+  for (let ch = 0; ch < channels; ch++) {
+    const chan = new Chan(hash(`${name}:${ch}`))
+    const data = new Float32Array(total)
+    for (let i = 0; i < total; i++) {
+      const t = i / rate
+      data[i] = clamp(model(t, chan), -4, 4)
+    }
+    if (loop) {
+      for (let i = 0; i < fold; i++) {
+        const k = i / fold
+        data[i] = data[i] * k + data[n + i] * (1 - k)
+      }
+    }
+    buffers.push(data.subarray(0, n))
   }
-  const pcm16 = Buffer.from(c.pcm)
-  const file = wavpcm(c.name, pcm16, rate)
-  await writeFile(new URL(c.name + '.wav', out), file)
-  results.push([c.name, file.length])
+  // Loudness: match RMS, then pull down if that would clip the peaks.
+  let sum = 0
+  for (const b of buffers) for (let i = 0; i < n; i++) sum += b[i] * b[i]
+  const measured = Math.sqrt(sum / (n * channels))
+  let gain = measured > 0 ? rms / measured : 1
+  let peak = 0
+  for (const b of buffers) for (let i = 0; i < n; i++) peak = Math.max(peak, Math.abs(b[i] * gain))
+  if (peak > peakLimit) gain *= peakLimit / peak
+  clips.push({ name, buffers, n, channels, gain, seconds, loop })
 }
-for (const [n, s] of results) console.log(`${n.padEnd(15)} ${(s / 1024).toFixed(1)} kB`)
+
+// A rocker switch being thrown. Real ones have three events in quick succession: the spring's
+// snap, the contacts meeting, then the plastic body settling. That sequence is the difference
+// between a switch and a click.
+write('switch-on', 0.3, (t, c) => {
+  const snap = t >= 0.003 ? modes(t - 0.003, [[1180, 0.34, 0.014], [2480, 0.22, 0.02], [4200, 0.12, 0.03]], env(t - 0.003, 0.0004, 0.02)) : 0
+  const body = t >= 0.003 ? modes(t - 0.003, [[196, 0.30, 0.09], [402, 0.18, 0.06]], env(t - 0.003, 0.001, 0.05)) : 0
+  const contact = t >= 0.011 ? modes(t - 0.011, [[760, 0.26, 0.03], [1620, 0.18, 0.04], [3050, 0.10, 0.05]], env(t - 0.011, 0.0006, 0.03)) : 0
+  const grit = c.bp(3400, 0.9)(c.n()) * (t > 0.003 && t < 0.02 ? 0.5 : 0) * Math.exp(-160 * Math.max(0, t - 0.003))
+  const settle = t >= 0.055 ? modes(t - 0.055, [[620, 0.08, 0.05], [1500, 0.05, 0.06]], env(t - 0.055, 0.001, 0.04)) : 0
+  return (snap + body + contact + grit + settle) * tail(t, 0.3, 0.05)
+}, { rms: 0.115 })
+
+write('switch-off', 0.26, (t, c) => {
+  const snap = t >= 0.002 ? modes(t - 0.002, [[900, 0.3, 0.016], [1980, 0.2, 0.022], [3600, 0.1, 0.03]], env(t - 0.002, 0.0004, 0.018)) : 0
+  const body = t >= 0.002 ? modes(t - 0.002, [[172, 0.32, 0.1], [350, 0.16, 0.07]], env(t - 0.002, 0.0012, 0.055)) : 0
+  const grit = c.bp(2600, 0.8)(c.n()) * Math.exp(-150 * Math.max(0, t - 0.002)) * 0.45
+  return (snap + body + grit) * tail(t, 0.26, 0.05)
+}, { rms: 0.105 })
+
+// Dimmer detents. Three notches, each with its own pitch, because a real detent wheel is not
+// identical tooth to tooth and perfect repetition is what makes a synthesised click sound fake.
+write('knob', 0.2, (t, c) => {
+  let v = 0
+  for (const [at, f, a] of [[0.002, 1750, 1], [0.062, 1620, 0.85], [0.122, 1860, 0.7]]) {
+    if (t < at) continue
+    const d = t - at
+    v += modes(d, [[f, 0.3, 0.012], [f * 2.03, 0.14, 0.016], [620, 0.14, 0.02]], env(d, 0.0004, 0.014)) * a
+    v += c.bp(2900, 1.2)(c.n()) * Math.exp(-260 * d) * 0.4 * a
+  }
+  return v * tail(t, 0.2, 0.03)
+}, { rms: 0.1 })
+
+// A glow starter's contact opening. The relay tick is the small part; the choke's inductive kick
+// is the body of the sound, a short buzz that sweeps down as the current collapses.
+write('starter-click', 0.34, (t, c) => {
+  const tick = t >= 0.002 ? modes(t - 0.002, [[1450, 0.3, 0.01], [3100, 0.2, 0.014], [5400, 0.1, 0.02]], env(t - 0.002, 0.0003, 0.008)) : 0
+  const d = Math.max(0, t - 0.002)
+  const kick = d < 0.12 ? modes(d, [[128, 0.34, 0.05], [256, 0.18, 0.035], [384, 0.1, 0.03]], Math.exp(-14 * d)) : 0
+  const sizzle = c.bp(4200, 0.7)(c.n()) * Math.exp(-70 * d) * 0.3
+  const body = c.lp(300)(c.n()) * Math.exp(-40 * d) * 0.3
+  return (tick + kick + sizzle + body) * tail(t, 0.34, 0.04)
+}, { rms: 0.105 })
+
+// The glow bottle: a cold-cathode glow discharge in argon, which is a hiss rather than a tone,
+// modulated at twice mains by the ballast current passing through it.
+write('starter-glow', 0.9, (t, c) => {
+  const hiss = c.bp(3200, 0.55)(c.n()) * 0.5 + c.hp(5200)(c.n()) * 0.16
+  const flutter = 0.55 + 0.45 * Math.abs(Math.sin(Math.PI * 100 * t))
+  const wander = 0.8 + 0.2 * Math.sin(2 * Math.PI * 1.4 * t)
+  const glassy = modes(t, [[2650, 0.035, 0.5], [3970, 0.02, 0.4]], 1)
+  const body = c.lp(420)(c.n()) * 0.22
+  return (hiss * flutter * wander + glassy + body) * Math.min(1, t / 0.06) * tail(t, 0.9, 0.08)
+}, { loop: true, rms: 0.055 })
+
+// The ballast's steady hum: twice mains plus the harmonic series of a distorted lamp current.
+// Exactly periodic over the loop, so it can repeat for ever without a seam.
+write('hum-loop', 1, (t, c) => {
+  const harmonics = [[1, 0.5], [2, 0.26], [3, 0.15], [4, 0.08], [5, 0.05], [6, 0.028], [8, 0.014]]
+  let v = 0
+  for (const [m, a] of harmonics) v += Math.sin(2 * Math.PI * 100 * m * t + m * 0.7) * a * Math.exp(-m * 0.02)
+  // A slow beat between two halves of a twin ballast, one integer cycle over the loop.
+  v *= 0.82 + 0.18 * Math.sin(2 * Math.PI * 1 * t)
+  const core = c.lp(240)(c.n()) * 0.13
+  return (v * 0.6 + core) * tail(t, 1, 0.002)
+}, { loop: true, rms: 0.07 })
+
+// The same hum through a choke that has started to delaminate: more upper harmonics (the core is
+// saturating earlier), a rougher rattle, and an audible beat from loose laminations.
+write('choke-loop', 1, (t, c) => {
+  const harmonics = [[1, 0.38], [2, 0.3], [3, 0.24], [4, 0.16], [5, 0.13], [6, 0.09], [7, 0.07], [9, 0.04]]
+  let v = 0
+  for (const [m, a] of harmonics) v += Math.sin(2 * Math.PI * 100 * m * t + m * 1.3) * a * Math.exp(-m * 0.015)
+  v *= 0.75 + 0.25 * Math.sin(2 * Math.PI * 2 * t)
+  const rattle = c.bp(1150, 2.2)(c.n()) * (0.25 + 0.25 * Math.sin(2 * Math.PI * 100 * t)) * 0.5
+  const core = c.lp(200)(c.n()) * 0.16
+  return (v * 0.55 + rattle + core) * tail(t, 1, 0.002)
+}, { loop: true, rms: 0.075 })
+
+// Electrodes boiling emitter off the coil while an arc forms or fails to form. Crackles with real
+// dynamics: a few big pops, many small ones, and a low bed of ionised gas under it.
+write('sputter', 1.4, (t, c) => {
+  const bed = c.bp(900, 0.6)(c.n()) * 0.35 + c.lp(260)(c.n()) * 0.3
+  let v = bed * (0.6 + 0.4 * Math.sin(2 * Math.PI * 3 * t))
+  const density = 0.0025 * (0.5 + 0.5 * Math.sin(2 * Math.PI * 1.1 * t))
+  if (c.rnd() < density) {
+    const big = c.rnd() < 0.12
+    v += c.hp(big ? 700 : 2400)(c.n()) * (big ? 0.9 : 0.3)
+  }
+  const arc = modes(t, [[100, 0.05, 0.6], [200, 0.03, 0.5], [300, 0.02, 0.4]], 1)
+  return (v + arc) * Math.min(1, t / 0.08) * tail(t, 1.4, 0.12)
+}, { rms: 0.062 })
+
+// An arc catches. Three things at once: the gas breaking down (a soft snap, not a click), the
+// choke's current settling into a 100 Hz buzz, and the tube's glass ringing at its own pitch.
+write('strike', 0.8, (t, c) => {
+  const breakdown = c.bp(2600, 0.55)(c.n()) * Math.exp(-70 * t) * 0.55 + c.lp(700)(c.n()) * Math.exp(-24 * t) * 0.5
+  const buzz = t < 0.3 ? modes(t, [[100, 0.2, 0.18], [200, 0.12, 0.14], [300, 0.07, 0.1]], env(t, 0.004, 0.12)) : 0
+  const ring = modes(t, [[1580, 0.07, 0.4], [3120, 0.04, 0.3], [4850, 0.02, 0.2]], env(t, 0.002, 0.2))
+  const thump = modes(t, [[68, 0.3, 0.16], [118, 0.18, 0.1]], env(t, 0.002, 0.09))
+  return (breakdown + buzz + ring + thump) * tail(t, 0.8, 0.1)
+}, { rms: 0.115 })
+
+// A strike that fails: the gas lights briefly, chatters at the starter's repetition rate, and
+// drops out. Softer than a strike, and it ends open rather than resolved.
+write('flash', 0.7, (t, c) => {
+  const chatter = Math.max(0, Math.sin(2 * Math.PI * 23 * t)) ** 2 * modes(t, [[100, 0.1, 0.3], [200, 0.06, 0.25]], 1)
+  const gas = c.bp(1800, 0.7)(c.n()) * Math.exp(-9 * t) * 0.55
+  const body = c.lp(400)(c.n()) * Math.exp(-18 * t) * 0.4
+  return (chatter * 0.5 + gas + body) * Math.min(1, t / 0.01) * tail(t, 0.7, 0.15)
+}, { rms: 0.085 })
+
+// A worn lamp running: 100 Hz ripple it cannot smooth, gated on and off as the arc gains and
+// loses the electrode.
+write('flicker', 1, (t, c) => {
+  const gate = 0.5 + 0.5 * Math.sin(2 * Math.PI * 3 * t + Math.sin(2 * Math.PI * 1 * t))
+  const ripple = Math.abs(Math.sin(Math.PI * 100 * t)) * 0.45 + Math.abs(Math.sin(Math.PI * 50 * t)) * 0.2
+  const hiss = c.hp(3000)(c.n()) * 0.18
+  return (ripple * gate + hiss * (0.3 + 0.7 * gate)) * Math.min(1, t / 0.05) * tail(t, 1, 0.002)
+}, { loop: true, rms: 0.05 })
+
+// Picking up a metal fitting: the sheet steel rings, the fixings rattle, and the hand's friction
+// against the paint is a broad band of noise, not a hiss.
+write('pickup', 0.42, (t, c) => {
+  let v = 0
+  for (const [at, f, a] of [[0.008, 1180, 1], [0.052, 1760, 0.7], [0.096, 1420, 0.5]]) {
+    if (t < at) continue
+    const d = t - at
+    v += modes(d, [[f, 0.26, 0.09], [f * 2.4, 0.14, 0.06], [f * 4.1, 0.06, 0.04]], env(d, 0.0008, 0.05)) * a
+  }
+  const scrape = c.bp(1400, 0.7)(c.n()) * Math.min(1, Math.max(0, (t - 0.12) / 0.02)) * tail(t - 0.12, 0.2, 0.06) * 0.5
+  const body = c.lp(300)(c.n()) * 0.25 * Math.exp(-8 * t)
+  return (v + scrape + body) * tail(t, 0.42, 0.06)
+}, { rms: 0.095 })
+
+// A part seating in its holder: the contacts take up, then the housing stops it. Two events, the
+// second lower, which is the sound of something arriving rather than being hit.
+write('fit', 0.34, (t, c) => {
+  const seat = t >= 0.004 ? modes(t - 0.004, [[840, 0.3, 0.035], [1650, 0.2, 0.045], [2980, 0.1, 0.05]], env(t - 0.004, 0.0005, 0.03)) : 0
+  const stop = t >= 0.026 ? modes(t - 0.026, [[310, 0.22, 0.06], [620, 0.12, 0.05]], env(t - 0.026, 0.0008, 0.04)) : 0
+  const grit = c.bp(3000, 1)(c.n()) * Math.exp(-120 * Math.max(0, t - 0.004)) * 0.4
+  return (seat + stop + grit) * tail(t, 0.34, 0.05)
+}, { rms: 0.1 })
+
+// Dropping a fitting: a clatter that loses energy with each bounce, plus the floor's own thump.
+write('drop', 0.8, (t, c) => {
+  let v = 0
+  const bounces = [[0.005, 1], [0.088, 0.55], [0.152, 0.34], [0.198, 0.2], [0.232, 0.12], [0.258, 0.07]]
+  for (const [at, a] of bounces) {
+    if (t < at) continue
+    const d = t - at
+    v += modes(d, [[680, 0.24, 0.08], [1420, 0.16, 0.06], [2760, 0.1, 0.05], [4200, 0.05, 0.04]], env(d, 0.0006, 0.04)) * a
+  }
+  const thump = modes(t, [[92, 0.24, 0.12], [160, 0.14, 0.09]], env(t, 0.001, 0.07))
+  const skitter = c.bp(2600, 0.8)(c.n()) * Math.exp(-9 * t) * 0.25
+  return (v + thump + skitter) * tail(t, 0.8, 0.1)
+}, { rms: 0.105 })
+
+// Cable pulled through a conduit: friction noise with a resonant peak moving as the hand moves, a
+// scuff at the bend, then the strand seating.
+write('wire', 0.6, (t, c) => {
+  const slide = Math.min(1, t / 0.04) * Math.max(0, 1 - t / 0.42)
+  const rub = c.bp(1100 + 900 * Math.sin(t * 9), 0.8)(c.n()) * slide * 0.55
+  const scuff = c.lp(600)(c.n()) * slide * 0.18
+  const d = Math.max(0, t - 0.42)
+  const seat = d > 0 && d < 0.16 ? modes(d, [[720, 0.2, 0.05], [1840, 0.1, 0.04]], Math.exp(-40 * d)) : 0
+  return (rub + scuff + seat) * tail(t, 0.6, 0.06)
+}, { rms: 0.095 })
+
+// Room tone: a workshop at night with no plant running. Air handling, the building's own
+// resonance, and a very low bed. A bed that has a shape is a bed you stop hearing; flat noise is
+// what makes an ambience sound like a hissing speaker.
+write('room-loop', 3, (t, c) => {
+  const air = c.lp(420)(c.p()) * 0.5
+  const rumble = c.lp(90)(c.n()) * 0.5
+  const resonance = c.bp(185, 3)(c.n()) * 0.18
+  const far = c.bp(2400, 1.4)(c.n()) * 0.035
+  // Slow swells, periodic over the loop so there is no audible cycle.
+  const swell = 0.85 + 0.15 * Math.sin(2 * Math.PI * (1 / 3) * t) * Math.sin(2 * Math.PI * (2 / 3) * t)
+  return (air + rumble + resonance + far) * swell
+}, { loop: true, rms: 0.05 })
+
+// ---------------------------------------------------------------------------------------------
+await mkdir(new URL('../public/sounds/', import.meta.url), { recursive: true })
+const results = []
+for (const clip of clips) {
+  const pcm = Buffer.alloc(clip.n * clip.channels * 2)
+  for (let i = 0; i < clip.n; i++)
+    for (let ch = 0; ch < clip.channels; ch++) {
+      const v = clamp(clip.buffers[ch][i] * clip.gain, -1, 1)
+      pcm.writeInt16LE(Math.round(v * 32767), (i * clip.channels + ch) * 2)
+    }
+  const file = wavpcm(clip.name, pcm, rate, clip.channels)
+  await writeFile(new URL('../public/sounds/' + clip.name + '.wav', import.meta.url), file)
+  results.push([clip.name, file.length, clip.channels, clip.seconds])
+}
+for (const [n, s, ch, sec] of results)
+  console.log(`${n.padEnd(15)} ${(s / 1024).toFixed(1).padStart(7)} kB  ${ch === 2 ? 'stereo' : 'mono  '}  ${sec.toFixed(2)} s`)
 console.log('total', (results.reduce((a, b) => a + b[1], 0) / 1024).toFixed(1), 'kB')
 
-// A WAV of signed 16-bit PCM. Mono, so decodeAudioData gives one channel; the player pans it.
-function wavpcm(name, pcm, sampleRate) {
+/** A WAV of signed 16-bit PCM. */
+function wavpcm(name, pcm, sampleRate, channels) {
   const head = Buffer.alloc(44)
   head.write('RIFF', 0)
   head.writeUInt32LE(36 + pcm.length, 4)
   head.write('WAVEfmt ', 8)
   head.writeUInt32LE(16, 16)
   head.writeUInt16LE(1, 20)
-  head.writeUInt16LE(1, 22)
+  head.writeUInt16LE(channels, 22)
   head.writeUInt32LE(sampleRate, 24)
-  head.writeUInt32LE(sampleRate * 2, 28)
-  head.writeUInt16LE(2, 32)
+  head.writeUInt32LE(sampleRate * channels * 2, 28)
+  head.writeUInt16LE(channels * 2, 32)
   head.writeUInt16LE(16, 34)
   head.write('data', 36)
   head.writeUInt32LE(pcm.length, 40)

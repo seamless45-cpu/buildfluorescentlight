@@ -183,6 +183,11 @@ export interface Part {
   size?: Vec
   slot?: number
   age: number
+  /**
+   * How many times this lamp has been ignited. Emitter is lost per start, not only per hour, which
+   * is why an instant-start lamp dies young and a programmed-start one lives to its rated hours.
+   */
+  starts?: number
   fault?: boolean
   open?: boolean
   channels: number[]

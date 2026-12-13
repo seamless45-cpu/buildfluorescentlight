@@ -174,14 +174,18 @@ export class Session {
       this.bank.silence()
       return
     }
-    // Careful listening is optional; without it only the loudest few things are played.
-    const hum = Math.min(0.34, sounds.hum * 0.02)
-    const choke = Math.min(0.3, sounds.choke * 0.022)
-    const humLevel = hum + choke * 0.5
-    // The recorded hums are a little wider than one ballast, so they sit lower in the mix.
-    this.bank.loop('hum-loop', hum * (sounds.electronic ? 1 : 0.4), { rate: 0.98 + 0.03 * Math.min(1, hum * 4) })
-    this.bank.loop('choke-loop', choke, { rate: 0.99 + 0.02 * Math.min(1, choke * 4) })
-    this.bank.loop('room-loop', (night ? 0.05 : 0.075) * (1 - Math.min(0.5, humLevel * 2)))
+    this.bank.tick()
+    // The ballast hum is synthesised from the ripple itself (see SoundBank.drive), so a choke that
+    // is buzzing in the picture buzzes in the head too. What the sampled beds add is the room: one
+    // lamp's core is a tone, a room full of them is a texture, and that is the sampled loop's job.
+    const gear = sounds.hum + sounds.choke
+    const room = Math.min(1, gear * 0.05)
+    this.bank.drive(sounds)
+    this.bank.loop('hum-loop', Math.min(0.24, sounds.hum * 0.02), { rate: 0.98 + 0.02 * Math.min(1, sounds.hum) })
+    this.bank.loop('choke-loop', Math.min(0.26, sounds.choke * 0.022), { rate: 0.99 + 0.015 * Math.min(1, sounds.choke) })
+    // The building gets quieter as the gear fills it with sound, so the mix never gets louder than
+    // the room it is in.
+    this.bank.loop('room-loop', (night ? 0.05 : 0.075) * (1 - Math.min(0.6, room)))
     if (sounds.click > 0) this.bank.play('starter-click', { gain: Math.min(0.75, 0.4 * sounds.click), near: 0, min: 0.05 })
     if (sounds.glow > 0)
       this.bank.loop('starter-glow', Math.min(0.22, 0.1 * sounds.glow), { rate: 0.96 + 0.06 * sounds.glow })
