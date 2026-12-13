@@ -659,6 +659,70 @@ export const detail = (s: Spec) => {
 }
 export const title = (s: Spec) => (s.kind === 'tube' ? s.tube + ' Fluorescent Tube' : s.name)
 export const uid = () => Math.random().toString(36).slice(2, 11)
+/**
+ * Worlds saved before the catalogue was rebranded refer to the old generic parts: `T8-4-0-0`,
+ * `choke`, `ei`, `st0` and so on. Those parts are gone, and a world that still names them cannot be
+ * solved, so the names are translated to the nearest real part on load. The mapping keeps what the
+ * part *was* — its size, its colour and its starting method — and picks the same role from the
+ * branded catalogue.
+ */
+const retired: Record<string, (legacy: string) => string | undefined> = {
+  tube: (legacy) => {
+    // T8-4-0-0: tube, feet, colour index, phosphor index.
+    const [tube, ft, tint] = legacy.split('-')
+    const index = Number(tint)
+    if (!tube || !ft) return
+    return tubeFor(tube as Tube, Number(ft), Number.isFinite(index) ? Math.max(0, index - 1) : 0)
+  },
+  ballast: (legacy) => {
+    const table: Record<string, [Tube, number, string]> = {
+      choke: ['T8', 4, 'Preheat'],
+      copper: ['T8', 4, 'Preheat'],
+      iron: ['T12', 4, 'Preheat'],
+      compact: ['T8', 2, 'Preheat'],
+      rapid: ['T12', 4, 'Rapid'],
+      instant: ['T12', 8, 'Instant'],
+      hpf: ['T8', 5, 'Preheat'],
+      one: ['T12', 5, 'Preheat'],
+      two: ['T8', 4, 'Preheat'],
+      ei: ['T8', 4, 'Instant'],
+      er: ['T8', 4, 'Rapid'],
+      ep: ['T5', 4, 'Programmed'],
+      eh: ['T8', 2, 'Soft preheat'],
+      ed: ['T8', 4, 'Programmed'],
+      em: ['T8', 4, 'Instant'],
+      ef: ['T5', 5, 'High frequency'],
+      es: ['T8', 4, 'Rapid'],
+      potted: ['T12', 4, 'Preheat'],
+      leadlag: ['T8', 4, 'Preheat'],
+      trigger: ['T12', 2, 'Rapid'],
+      coldrs: ['T12', 8, 'Rapid'],
+      estep: ['T8', 4, 'Programmed'],
+      ecomp: ['T5', 4, 'Programmed'],
+      ewide: ['T8', 4, 'Instant'],
+      eqp: ['T5', 4, 'Programmed'],
+      e6: ['T5', 4, 'Instant'],
+    }
+    const entry = table[legacy]
+    if (!entry) return
+    const [tube, ft, start] = entry
+    return gearFor(tube, ft, start === 'Soft preheat' || start === 'High frequency' ? 'Programmed' : start) ?? gearFor(tube, ft)
+  },
+  starter: (legacy) => {
+    // st0..st6 were the glow/safety/electronic reference cans, st7..st10 the shop's own.
+    const table: Record<string, number> = { st0: 65, st1: 22, st2: 125, st3: 65, st4: 125, st5: 58, st6: 125, st7: 65, st8: 80, st9: 80, st10: 125 }
+    const watts = table[legacy]
+    if (watts === undefined) return
+    return starterFor(watts, legacy === 'st5' || legacy === 'st6' || legacy === 'st8' || legacy === 'st9')
+  },
+}
+/** Translate a retired part name to a real one, or return it unchanged if it is still current. */
+export function currentSku(sku: string): string {
+  if (specs[sku]) return sku
+  if (/^T(5|8|12)-\d-\d+-\d$/.test(sku)) return retired.tube(sku) ?? 'line-philips-tl-dsuper80-t8-4-840'
+  if (/^st\d+$/.test(sku)) return retired.starter(sku) ?? 'can-philips-s10'
+  return retired.ballast(sku) ?? 'gear-philips-bta-t8-4'
+}
 export function part(sku: string, slot = 0): Part {
   const s = specs[sku]
   const e: Part = {

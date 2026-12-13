@@ -16,7 +16,7 @@ import {
   type Part,
 } from '../src/game/catalog'
 import { createWorld, detachPart, guideCable, route, templates, type World, type Link } from '../src/game/world'
-import { gearFor, profiles, starterFor, tubeFor } from '../src/game/catalog'
+import { currentSku, gearFor, profiles, starterFor, tubeFor } from '../src/game/catalog'
 import { LampSim, solve, type Run } from '../src/game/power'
 import {
   MAINS_HZ,
@@ -195,6 +195,23 @@ test('Nothing is refused, and mismatches are reported instead of blocked', () =>
   assert.equal(fit(g, specs['gear-tridonic-pcdim-t8-4']).error, undefined)
   const open = part('strip')
   assert.ok(fit(open, specs.cover).error, 'an open housing has no cover rail')
+})
+
+test('A world saved before the rebrand still opens on real parts', () => {
+  // Old saves name parts by the retired scheme: a generic choke, a generic can, a generic tube.
+  // Those no longer exist, so loading has to translate them or the world cannot be solved at all.
+  const legacy = ['choke', 'st0', 'T8-4-0-0', 'ei', 'st1', 'T12-4-0-0']
+  for (const sku of legacy) {
+    const now = currentSku(sku)
+    assert.ok(specs[now], `${sku} maps to a real part, got ${now}`)
+  }
+  // The mapping keeps the part's role: a choke stays a preheat magnetic choke, a glow can a can.
+  assert.ok(isBallast(specs[currentSku('choke')]) && specs[currentSku('choke')].start === 'Preheat')
+  assert.ok(isStarter(specs[currentSku('st0')]))
+  assert.equal(specs[currentSku('T8-4-0-0')].tube, 'T8')
+  assert.equal(specs[currentSku('T8-4-0-0')].ft, 4)
+  // A current sku is left alone.
+  assert.equal(currentSku('line-philips-tl-dsuper80-t8-4-840'), 'line-philips-tl-dsuper80-t8-4-840')
 })
 
 test('A mismatched tube runs, badly, and the circuit says why', () => {
