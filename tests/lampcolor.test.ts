@@ -8,7 +8,8 @@
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { lampCct, lampColor, lampHex } from '../src/game/lampcolor.ts'
+import { lampCct, lampColor, lampHex, phosphorSpectrum } from '../src/game/lampcolor.ts'
+import { specs } from '../src/game/catalog.ts'
 
 /** Planckian locus, Kim et al. cubic approximation. */
 function blackbodyXY(cct: number): [number, number] {
@@ -55,7 +56,7 @@ const fromHex = (hex: string): [number, number, number] => [
 ]
 
 test('every lamp code is within 400 K of its nominal colour temperature', () => {
-  for (const code of ['827', '830', '835', '840', '865']) {
+  for (const code of ['827', '830', '835', '840', '865', '930', '935', '940', '950', '965', 'CW', 'WW', 'DW', 'D']) {
     const measured = cctOf(...fromHex(lampHex(code)))
     const nominal = lampCct[code]
     assert.ok(
@@ -103,4 +104,36 @@ test('colour carries no hidden brightness, so lamps are lit by power alone', () 
     const luma = 0.2126 * r + 0.7152 * g + 0.0722 * b
     assert.ok(luma > 0.3 && luma <= 1, `${code} luminance ${luma.toFixed(3)} should be a sane chromaticity`)
   }
+})
+
+test('no catalogue tube falls back to the default colour temperature', () => {
+  // A missing entry in `lampCct` is invisible: `lampColor` falls back to 4000 K and the tube simply
+  // renders as the wrong colour, with no error anywhere. That had already happened to the whole
+  // 9xx family and to the T12 "Daylight" code, so the guard is that every tube in the catalogue
+  // has an explicit entry.
+  const seen = new Set<string>()
+  for (const s of Object.values(specs) as { kind: string; code?: string }[])
+    if (s.kind === 'tube' && s.code) seen.add(s.code)
+  assert.ok(seen.size > 5, 'the catalogue should carry several colour codes')
+  for (const code of seen)
+    assert.ok(code in lampCct, `tube colour code ${code} has no CCT and would silently render as 4000 K`)
+})
+
+test('a high-CRI 9-series tube is not the same colour as its 8-series equivalent', () => {
+  // 930 is 3000 K and 840 is 4100 K; if the 9xx codes are missing they both come out at 4100.
+  assert.notEqual(lampHex('930'), lampHex('840'))
+  assert.ok(Math.abs(cctOf(...fromHex(lampHex('930'))) - 3000) < 400)
+})
+
+test('phosphor families have materially different spectra', () => {
+  const tri = phosphorSpectrum('Triphosphor', 4100)
+  const halo = phosphorSpectrum('Halophosphate', 4100)
+  // The halophosphate red gap is the recognisable feature: much less red, more green.
+  assert.ok(halo.modulation[0] < tri.modulation[0] * 0.8, 'halophosphate should be red-deficient')
+  assert.ok(halo.cri[1] < tri.cri[1], 'and render colour worse')
+  // Warm and cool triphosphor tubes differ in the direction the physics says.
+  const warm = phosphorSpectrum('Triphosphor', 2700)
+  const cool = phosphorSpectrum('Triphosphor', 6500)
+  assert.ok(warm.modulation[0] > cool.modulation[0], 'the warm tube is red-richer')
+  assert.ok(cool.modulation[2] > warm.modulation[2], 'the cool tube is blue-richer')
 })

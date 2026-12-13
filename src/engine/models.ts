@@ -53,6 +53,8 @@ export interface LampRig {
   arc: { value: T.Vector4 }
   end: { value: T.Vector4 }
   glow: { value: T.Vector2 }
+  /** Per-channel phosphor modulation; see `phosphorSpectrum`. */
+  spectrum: { value: T.Vector3 }
   halo: T.MeshBasicMaterial
   starter?: T.MeshBasicMaterial
 }
@@ -106,7 +108,7 @@ function tube(g: T.Group, e: Part, mode: View, detail: boolean, lights?: LampRig
     shine.scale.set(l * 1.26, 0.45, 0.45)
     shine.userData.decor = true
     shine.renderOrder = 3
-    lights.push({ index: e.slot || 0, lamp: lit.material, arc: lit.arc, end: lit.end, glow: lit.glow, halo })
+    lights.push({ index: e.slot || 0, lamp: lit.material, arc: lit.arc, end: lit.end, glow: lit.glow, spectrum: lit.spectrum, halo })
   } else {
     const ends = e.age > 0.1 ? temporary(whiteGlass.clone()) : whiteGlass
     if (e.age > 0.1) ends.color.multiplyScalar(1 - Math.pow(e.age, 2) * 0.94)

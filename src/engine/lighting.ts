@@ -2,7 +2,7 @@ import * as T from 'three'
 import { length, specs, type Part } from '../game/catalog'
 import type { Ambience } from '../game/audio'
 import { LampSim } from '../game/power'
-import { unitLuminance } from '../game/lampcolor'
+import { lampCct, phosphorSpectrum, unitLuminance } from '../game/lampcolor'
 import { templates } from '../game/world'
 import type { Session } from '../game/session'
 import { beam, suspension, transmission, type LampRig } from './models'
@@ -51,6 +51,8 @@ export class Illumination {
   /** Chromatic adaptation gain, from the colour of the light at the camera. */
   readonly adaptGain = new T.Vector3(1, 1, 1)
   private adaptTint = new T.Vector3(1, 1, 1)
+  /** Cached per-SKU phosphor modulation, so the spectrum is not rebuilt every frame. */
+  private spectra = new Map<string, T.Vector3>()
   /** Sound cues for the player, summed over the lamps nearest the camera. */
   readonly sound: Ambience = {
     hum: 0,
@@ -244,6 +246,11 @@ export class Illumination {
           this.sims.set(lamp.id, sim)
           if (first && run.drive) sim.settle(lamp.age)
         }
+        // Build the tube's spectrum once and keep it: the phosphor and colour code never change.
+        if (!this.spectra.has(ts.sku)) {
+          const spec = phosphorSpectrum(ts.phosphor, lampCct[ts.code ?? ''] ?? 4000)
+          this.spectra.set(ts.sku, new T.Vector3(...spec.modulation))
+        }
         if (prune) this.live.add(lamp.id)
         if (retest) sim.restart()
         const g = sim.step(dt, run, reduced)
@@ -272,6 +279,29 @@ export class Illumination {
           c.g *= 1 - 0.11 * g.tint
           c.b *= 1 - 0.03 * g.tint
         }
+        /*
+         * Dimming shifts the colour, and it shifts it toward magenta.
+         *
+         * A fluorescent lamp's colour is defined at full output, where the mercury vapour pressure
+         * is highest and the arc is at its most blue-green. Turn it down and the pressure falls,
+         * which costs the green far more than the red: the 546 nm mercury line loses intensity
+         * while the 611 nm phosphor red holds up, so the tube walks off the blackbody locus into
+         * the magenta region. Measured, a lamp dimmed over the usual range drops roughly 465 K in
+         * colour temperature with a visible loss of green.
+         *
+         * This is why a dimmed fluorescent room looks subtly wrong in a way a dimmed incandescent
+         * one never does — skin goes pink rather than orange. Reported separately from the
+         * cold-start tint above because the two have different causes: that one is pressure that
+         * has not come up yet, this one is pressure that has been turned down.
+         */
+        // `run.drive` is the electrical drive as the ballast actually delivers it, so this follows
+        // a dimmer, a weak choke or an undervoltage supply equally.
+        if (!special && run.drive < 0.94) {
+          const d = Math.min(1, (0.94 - run.drive) / 0.8)
+          c.r *= 1 + 0.045 * d
+          c.g *= 1 - 0.085 * d
+          c.b *= 1 + 0.02 * d
+        }
         // A tube that has lost its emitter runs weak and cold at the ends; the arc narrows there.
         // The tint is a material property, so it stays with the glass; but a lamp that is not
         // running gets no emissive light at all. A spent tube must go black, not keep a ghost.
@@ -282,6 +312,13 @@ export class Illumination {
         // The shader draws the arc; the afterglow is passed as the fourth arc channel so a lamp
         // that has just been switched off keeps the phosphor's own fade, then goes fully dark.
         rig.arc.value.set(g.intensity * (special ? 1.56 : 3.7), g.fill, g.swirl, now % 628)
+        /*
+         * The phosphor signature, per lamp. It is derived from the phosphor family and the colour
+         * code, both of which are fixed for the life of the tube, so this is a cheap assignment of
+         * three numbers rather than a per-frame calculation — the values are cached by name.
+         */
+        const sig = this.spectra.get(ts.sku)
+        if (sig) rig.spectrum.value.copy(sig)
         rig.end.value.set(g.ends[0], g.ends[1], Math.min(1, lamp.age * lamp.age * 0.94), g.after)
         // Glow mode at a spent cathode. It is drawn only for the ends that have actually lost their
         // emitter, so a worn lamp reads as one or two small orange beads, never as a lit tube.

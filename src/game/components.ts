@@ -204,6 +204,7 @@ export const tubeLines: TubeLine[] = [
     phosphor: 'Triphosphor',
     colours: [
       ['Warm white', lampHex('827'), '827'],
+      // 840 is 4000 K *class*, 4100 K nominal — the code is not a temperature.
       ['Cool white', lampHex('840'), '840'],
       ['Neutral white', lampHex('835'), '835'],
       ['Daylight', lampHex('865'), '865'],

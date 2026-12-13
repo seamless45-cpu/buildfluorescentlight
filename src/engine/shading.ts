@@ -98,17 +98,28 @@ export function tubeMaterial(base: T.MeshStandardMaterial) {
   material.userData = { temporary: true, probes: true }
   const arc = { value: new T.Vector4() },
     end = { value: new T.Vector4() },
-    glow = { value: new T.Vector2() }
+    glow = { value: new T.Vector2() },
+    /*
+     * The phosphor's own channel balance, as a modulation around neutral.
+     *
+     * A fluorescent tube is not a smooth emitter: a triphosphor one is three narrow bands at 450,
+     * 543 and 611 nm, and a halophosphate one is two broad bands with a real gap in the deep red.
+     * That gap is why reds go brown under an old cool-white T12, and it is the single most
+     * recognisable thing about the light. A flat colour cannot carry it, so it arrives here as a
+     * per-channel gain on the arc and on the light it casts.
+     */
+    spectrum = { value: new T.Vector3(1, 1, 1) }
   material.onBeforeCompile = (shader) => {
     inject(shader)
     shader.uniforms.uArc = arc
     shader.uniforms.uEnd = end
     shader.uniforms.uGlow = glow
+    shader.uniforms.uSpectrum = spectrum
     shader.vertexShader =
       'varying float vAlong;\n' +
       shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n\tvAlong = uv.y;')
     shader.fragmentShader =
-      'uniform vec4 uArc;\nuniform vec4 uEnd;\nuniform vec2 uGlow;\nvarying float vAlong;\n' +
+      'uniform vec4 uArc;\nuniform vec4 uEnd;\nuniform vec2 uGlow;\nuniform vec3 uSpectrum;\nvarying float vAlong;\n' +
       shader.fragmentShader
         .replace(
           '#include <color_fragment>',
@@ -151,10 +162,12 @@ export function tubeMaterial(base: T.MeshStandardMaterial) {
             float spot = smoothstep(.035, .0, abs(vAlong - (.021 + .012 * sin(uArc.w * .7)))) * smoothstep(.78, 1., uEnd.z)
                        + smoothstep(.035, .0, abs(1. - vAlong - (.024 + .01 * cos(uArc.w * .5)))) * smoothstep(.85, 1., uEnd.z);
             vec3 glow = totalEmissiveRadiance * ghost * .22 * vec3(.86, .92, 1.);
-            totalEmissiveRadiance = totalEmissiveRadiance * uArc.x * lit * max(bands, 0.) * shade * arcColor
+            // The phosphor's channel balance rides on the arc, which is what gives a fluorescent
+            // tube its colour character rather than the flat wash of a tinted white.
+            totalEmissiveRadiance = totalEmissiveRadiance * uSpectrum * uArc.x * lit * max(bands, 0.) * shade * arcColor
                                     + cathode * 1.7 + vec3(1., .62, .34) * spot * 2.2 + glowMode + glow;
           }`,
         )
   }
-  return { material, arc, end, glow }
+  return { material, arc, end, glow, spectrum }
 }

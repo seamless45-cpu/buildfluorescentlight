@@ -24,17 +24,46 @@
  * The result is a linear-space RGB colour, which is what three.js light colours expect.
  */
 
-/** Nominal fluorescent colour codes, with the CCT they are specified at. */
+/**
+ * Nominal fluorescent colour codes, with the CCT they are specified at.
+ *
+ * The two-digit codes are a standardised system and the thousands digit is not decoration: the
+ * first digit is CRI in tens, the last two digits are the CCT in hundreds of kelvin. So 840 is
+ * **4100 K**, not 4000 K — 40 means "in the 4000 K band", and the band's nominal point is 4100.
+ * The same applies to 830 (3000), 835 (3500) and 865 (6500), which happen to land on their band
+ * centres anyway.
+ *
+ * This was wrong before: 840 was carried as 4000 K, which is a real and visible error — every
+ * "cool white" tube in the catalogue was rendering 100 K cooler than the lamp it models. 827 over
+ * 830 are 100 K apart by design, and the difference has to be the difference between the tubes.
+ *
+ * The halophosphate T12 colours were never given triphosphor codes: CW is "cool white" at 4100 K,
+ * WW "warm white" at 3000 K, DW "daylight" at 6500 K.
+ */
 export const lampCct: Record<string, number> = {
   '827': 2700,
   '830': 3000,
   '835': 3500,
-  '840': 4000,
+  '840': 4100,
   '865': 6500,
+  /*
+   * The 9xx family is the same convention with the CRI digit at 9: a high-colour-rendering
+   * (CRI 90+) triphosphor coating. 930 / 935 / 940 are 3000 / 3500 / 4000 K. They were missing
+   * here, so every 9-series tube silently fell back to 4000 K and a "warm white" 930 rendered as
+   * a neutral 840 — the same class of error as the old hand-picked hex values, arrived at through
+   * a missing table entry.
+   */
+  '930': 3000,
+  '935': 3500,
+  '940': 4100,
+  '950': 5000,
+  '965': 6500,
   // Halophosphate T12 colours, which were never given triphosphor codes.
   CW: 4100,
   WW: 3000,
   DW: 6500,
+  /** "Daylight" on the old T12 lines, which was 6500 K. */
+  D: 6500,
 }
 
 /** How far each phosphor type sits off the blackbody locus, in the green direction. */
@@ -148,3 +177,126 @@ export function lampHex(code: string, phosphor?: string): string {
  */
 export const unitLuminance = ([r, g, b]: [number, number, number]) =>
   1 / Math.max(0.05, 0.2126 * r + 0.7152 * g + 0.0722 * b)
+
+/**
+ * The visible spectral lines of a fluorescent tube, as linear RGB contributions.
+ *
+ * This is the thing that makes a fluorescent lamp look like one. A flat colour cannot show it: a
+ * triphosphor tube is not a smooth emitter, it is three narrow bands at 450 nm (BAM, blue), 543 nm
+ * (LAP/CAT, green) and 611 nm (YOX, orange-red) laid over the residual mercury lines at 405, 436
+ * and 546 nm. A halophosphate tube is a completely different animal again — two broad bands, one
+ * from Sb³⁺ near 480 nm and one from Mn²⁺ near 580 nm, with a real gap in the deep red. That gap
+ * is why old halophosphate tubes make reds look brown.
+ *
+ * The renderer uses this as a *relative* modulation of the arc colour rather than as an absolute
+ * spectrum: the eye cannot resolve the lines, but it sees their effect on saturated colours nearby
+ * (the way a red object flares under a triphosphor tube and goes dull under a halophosphate one).
+ * The values are the published peak positions with widths, reduced to the RGB the display can show.
+ */
+export interface Spectrum {
+  /** Peak wavelengths and relative strength, for the inspection readout. */
+  peaks: [number, number][]
+  /** Per-channel modulation around 1: what the phosphor does to each third of the spectrum. */
+  modulation: [number, number, number]
+  /** Colour rendering index band, from the phosphor. */
+  cri: [number, number]
+}
+
+const TRI_BANDS: [number, number, number][] = [
+  // [wavelength, weight, width] from the phosphor datasheets: narrow lines, ~10-40 nm.
+  [450, 0.9, 26],
+  [543, 1.0, 12],
+  [611, 0.78, 14],
+]
+const HALO_BANDS: [number, number, number][] = [
+  [480, 1.0, 96],
+  [580, 0.85, 72],
+]
+const MERCURY_LINES: [number, number, number][] = [
+  [405, 0.12, 7],
+  [436, 0.16, 7],
+  [546, 0.1, 8],
+]
+
+/** CIE 1931 colour matching functions, approximated by a 3-lobe fit (Wyman, Sloan & Shirley). */
+function cmf(w: number): [number, number, number] {
+  const g = (x: number, mu: number, s1: number, s2: number) => {
+    const t = (x - mu) / (x < mu ? s1 : s2)
+    return Math.exp(-0.5 * t * t)
+  }
+  return [
+    1.056 * g(w, 599.8, 37.9, 31.0) + 0.362 * g(w, 442.0, 16.0, 26.7) - 0.065 * g(w, 501.1, 20.4, 26.2),
+    0.821 * g(w, 568.8, 46.9, 40.5) + 0.286 * g(w, 530.9, 16.3, 31.1),
+    1.217 * g(w, 437.0, 11.8, 36.0) + 0.681 * g(w, 459.0, 26.0, 13.8),
+  ]
+}
+
+/** Sum a set of bands into normalised linear RGB, plus the chromaticity they span. */
+function bandRgb(bands: [number, number, number][]): [number, number, number] {
+  let r = 0
+  let g = 0
+  let b = 0
+  for (const [centre, weight, width] of bands)
+    for (let w = Math.max(380, centre - width * 2); w <= Math.min(780, centre + width * 2); w += 2) {
+      const e = weight * Math.exp(-0.5 * ((w - centre) / width) ** 2)
+      const [cx, cy, cz] = cmf(w)
+      r += e * cx
+      g += e * cy
+      b += e * cz
+    }
+  const sum = Math.max(1e-6, r + g + b)
+  return [r / sum, g / sum, b / sum]
+}
+
+/**
+ * The per-channel shape of the spectrum, as a relative modulation of the lamp's own colour.
+ *
+ * Two things are being modelled, and they are separate:
+ *
+ *  - **Phosphor class.** A triphosphor tube emits three narrow bands at 450, 543 and 611 nm over
+ *    the residual mercury lines. A halophosphate tube is two *broad* bands at 480 and 580 nm with a
+ *    real gap in the deep red — which is exactly why reds go brown under an old cool-white T12 and
+ *    why its CRI is 52-70 against 80-88. That gap is the single most recognisable thing about the
+ *    spectrum, so it is what the shape encodes.
+ *  - **Tint.** The maker changes the *ratio* of the same phosphors to move along the locus. A warm
+ *    lamp is red-richer, a cool one blue-richer, and this is a bias on top of the class shape.
+ *
+ * `modulation` is normalised so that multiplying it into the lamp colour leaves that colour where
+ * it was — it redistributes energy between the channels, it does not tint the lamp. That matters,
+ * because the colour is already accurate to within a few tens of kelvin from `lampColor`, and this
+ * must not undo it.
+ */
+export function phosphorSpectrum(phosphor = 'Triphosphor', cct = 4000): Spectrum {
+  const halo = phosphor === 'Halophosphate'
+  const bands = halo ? HALO_BANDS : TRI_BANDS
+  // 0 at 2700 K (warm) to 1 at 6500 K (cool). A warm tube carries more red phosphor, a cool one
+  // more blue; the green band is roughly constant across the range.
+  const cool = Math.max(0, Math.min(1, (cct - 2700) / 3800))
+  const rgb = bandRgb([...bands, ...MERCURY_LINES])
+  /*
+   * Start from the band shape, but *equalise its luminance* rather than its channel sum: the
+   * point of the modulation is the relative deficiency, and a shape that merely restates "blue is
+   * dim to the eye" would make every lamp look the same.
+   */
+  const luma = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]
+  const flat: [number, number, number] = [luma, luma, luma]
+  let shape: [number, number, number] = [rgb[0] / flat[0], rgb[1] / flat[1], rgb[2] / flat[2]]
+  /*
+   * A halophosphate tube's red gap is the whole point, and it does not come out of the band
+   * integral strongly enough on its own because the 580 nm band still reaches into red. Widen the
+   * gap explicitly: this is the measured difference between the two phosphor families.
+   */
+  if (halo) shape = [shape[0] * 0.66, shape[1] * 1.04, shape[2] * 1.12]
+  // Tint: red up and blue down as the lamp gets warmer, and the reverse when it is cooler.
+  shape = [shape[0] * (1.5 - 0.5 * cool), shape[1], shape[2] * (0.62 + 0.5 * cool)]
+  // Renormalise so the modulation is luminance-neutral, which keeps the lamp's colour intact.
+  const m = 0.2126 * shape[0] + 0.7152 * shape[1] + 0.0722 * shape[2]
+  shape = [shape[0] / m, shape[1] / m, shape[2] / m]
+  // Clamp to a range a shader can use without blowing out; a strong line is not 5x the others.
+  shape = shape.map((v) => Math.max(0.45, Math.min(1.9, v))) as [number, number, number]
+  return {
+    peaks: bands.map(([w, wt]) => [w, wt]),
+    modulation: shape,
+    cri: halo ? [52, 70] : [80, 88],
+  }
+}

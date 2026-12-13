@@ -102,7 +102,13 @@ export interface Spec {
   watts?: number
   minW?: number
   tint?: string
+  /** The printed colour code: 827, 840, CW. The tens digit is CRI and the last two are CCT/100. */
+  code?: string
   phosphor?: string
+  /** Rated life in hours, the starts it is rated at, and rated lumen maintenance at 40% of it. */
+  hours?: number
+  starts?: number
+  maintain?: number
   lamps?: number
   width?: number
   start?: string
@@ -483,6 +489,7 @@ for (const line of tubeLines) {
         watts,
         tint: name,
         color,
+        code,
         phosphor: line.phosphor,
         internal: true,
         make: brand.make,

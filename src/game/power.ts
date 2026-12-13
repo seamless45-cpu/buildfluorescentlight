@@ -27,6 +27,15 @@ export interface Run {
   heat?: number
   /** Why the gear does not suit the lamp, when it does not. */
   why?: string
+  /**
+   * Air temperature around the lamp, in °C, as it settles in service.
+   *
+   * A tube's output is governed by its cold-spot temperature, and the cold spot runs at the *air*
+   * temperature plus whatever the fixture traps. A surface batten in a corridor sits near room
+   * temperature; a sealed or recessed luminaire runs far hotter, which is exactly the case the
+   * makers' derating curves exist for. Defaults to the standard 25 °C rating point.
+   */
+  ambient?: number
 }
 export interface Circuit {
   feeds: Map<string, Feed>
@@ -128,6 +137,20 @@ export function solve(w: World): Circuit {
         issue,
         // The drive is the supply, shaped by the mismatch: a weak choke cannot sustain a full arc.
         drive: !issue && feed ? feed.power * Math.min(1.35, verdict?.drive ?? 1) : 0,
+        /*
+         * The air the tube actually sits in.
+         *
+         * A fluorescent lamp's output is set by its cold spot, and the cold spot sits where the
+         * coolest part of the envelope is — which for a T8 is the middle of the tube, and for a T5
+         * the labelled end. What it settles at is not the room temperature but the room plus what
+         * the fixture traps: an open batten is within a couple of degrees of the air, while a
+         * sealed or recessed luminaire runs 15-25 °C hotter. That is exactly why the makers'
+         * derating curves exist, and why a T5 (optimum 35 °C) thrives in a sealed fitting that a
+         * T8 (optimum 25 °C) would be over-driven in.
+         *
+         * `s.cover` is the catalogue's own flag for a fixture with a diffuser or a sealed body.
+         */
+        ambient: (s.cover ? 46 : 26) + (s.lamps ?? 1) * 1.2,
         fit: verdict?.fit,
         heat: verdict?.heat ?? 0,
         why: verdict && verdict.fit !== 'good' ? verdict.why : undefined,
@@ -661,7 +684,7 @@ export class LampSim {
     // A tube with both cathodes failed cannot carry an arc at all; one failed cathode rectifies.
     const rectifying = glowEnds[0] > 0.5 !== glowEnds[1] > 0.5 ? 1 : glowEnds[0] > 0.5 ? 2 : 0
     // Lumen depreciation from hours, plus the dead phosphor in the blackened end bands.
-    const eaten = lumenDepreciation(age, spec.phosphor)
+    const eaten = lumenDepreciation(age, spec.phosphor, spec.maintain)
     const bandLoss = 1 - Math.min(0.42, endBlackening(age, lamp.starts ?? 0, brand?.bias ?? 1) * 0.5)
     const rated =
       run.drive *
@@ -697,7 +720,10 @@ export class LampSim {
     // so it is taken from the *unclamped* value. Reading it from the clamped one made this zero
     // always, and an overdriven lamp simply got brighter than its rating.
     const overdrive = Math.max(0, this.pressure - 1)
-    const steady = mercuryOutput(fill_pressure) * (1 - 0.22 * overdrive)
+    // Tube family and the room it is in, both of which change the mercury pressure the lamp settles at.
+    // `ambient` comes from the fitting's surroundings; a sealed luminaire runs well above the room.
+    const steady =
+      mercuryOutput(fill_pressure, spec.tube, run.ambient ?? 25) * (1 - 0.22 * overdrive)
     let level = 0,
       swirl = 0,
       starter = 0,
