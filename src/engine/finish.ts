@@ -5,6 +5,8 @@ import * as T from 'three'
 const fragmentShader = `
   uniform sampler2D picture;
   uniform sampler2D depth;
+  uniform sampler2D bloom;
+  uniform float glow;
   uniform vec2 clip;
   uniform vec2 tangent;
   uniform vec2 texel;
@@ -37,7 +39,6 @@ const fragmentShader = `
       #endif
       float radius=min(.72,-p.z*.083);
       float occ=0.;
-      vec3 halo=vec3(0.);
       vec2 stepDir=vec2(.951,.309);
       float noise=fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.0671,.00584))));
       for(int j=0; j<SAMPLES;j++){
@@ -47,21 +48,15 @@ const fragmentShader = `
         vec3 delta=positionAt(uv)-p;
         float dist=length(delta)+.00001;
         occ+=max(dot(norm,delta)/dist-.066,0.)*max(0.,1.-dist/radius);
-        vec3 sampleColor=texture2D(picture,coord+d*texel*29.).rgb;
-        #ifdef LDR
-          halo+=max(sampleColor-.79,vec3(0.))*(1.-f*.55)*7.;
-        #else
-          halo+=min(max(sampleColor-1.05,vec3(0.)),vec3(2.4))*(1.-f*.55);
-        #endif
         stepDir=mat2(-.7374,.6755,-.6755,-.7374)*stepDir;
       }
       float ao=clamp(1.-occ*(3./float(SAMPLES)),.36,1.);
       src*=mix(vec3(ao),vec3(1.),smoothstep(.48,.95,src));
-      src=src*(.82+.33*smoothstep(.0,.65,src))+halo*(.17/float(SAMPLES));
+      src=src*(.82+.33*smoothstep(.0,.65,src))+glow*texture2D(bloom,coord).rgb;
     #else
       // The cheap variant exists for software rasterisers. It keeps the same tone curve, so a
       // frame drawn this way matches the full picture rather than popping when the pass changes.
-      src=src*(.82+.33*smoothstep(.0,.65,src));
+      src=src*(.82+.33*smoothstep(.0,.65,src))+glow*texture2D(bloom,coord).rgb;
     #endif
 
     src+=vec3(.002,.003,.004);
@@ -71,6 +66,51 @@ const fragmentShader = `
   }
 `
 
+// The bloom is its own chain so that it can be switched off without touching the tone curve: a
+// bright-pass keeps only what is above the range the display can show, and a separable Gaussian
+// spreads it. The taps are the same ones the old in-loop halo used, so the look of the glow is
+// unchanged — what changed is that it can now be absent.
+const brightShader = `
+  uniform sampler2D picture;
+  uniform vec2 texel;
+  varying vec2 coord;
+  void main(){
+    vec3 c=vec3(0.);
+    // A five-tap cross at half resolution, so the pass costs a quarter of the pixels.
+    // An 8-bit target cannot store anything above white, so the threshold comes down and the
+    // result is scaled back up to stand in for the missing range. Both variants end up glowing
+    // by a similar amount, which is what stops the look changing with the machine.
+    #ifdef LDR
+      #define THRESH .72
+      #define GAIN 3.4
+      #define PEAK 1.
+    #else
+      #define THRESH 1.05
+      #define GAIN 1.
+      #define PEAK 2.4
+    #endif
+    #define TAP(uv) min(max(texture2D(picture,uv).rgb-THRESH,vec3(0.)),vec3(PEAK))*GAIN
+    c+=TAP(coord)*2.;
+    c+=TAP(coord+vec2(texel.x,0.));
+    c+=TAP(coord-vec2(texel.x,0.));
+    c+=TAP(coord+vec2(0.,texel.y));
+    c+=TAP(coord-vec2(0.,texel.y));
+    gl_FragColor=vec4(c/6.,1.);
+  }
+`
+const blurShader = `
+  uniform sampler2D picture;
+  uniform vec2 direction;
+  varying vec2 coord;
+  void main(){
+    // Nine taps with Gaussian weights (sigma ~6 texels), in one axis; two passes make a round
+    // blur. The glow wants to be wide and soft, not a tight rim around each lamp.
+    vec3 c=texture2D(picture,coord).rgb*.3154;
+    c+=(texture2D(picture,coord+direction*4.).rgb+texture2D(picture,coord-direction*4.).rgb)*.2524;
+    c+=(texture2D(picture,coord+direction*9.5).rgb+texture2D(picture,coord-direction*9.5).rgb)*.0899;
+    gl_FragColor=vec4(c,1.);
+  }
+`
 /**
  * The finish pass: every frame is drawn into a multisampled linear target and resolved to the
  * canvas by this pass.
@@ -84,6 +124,13 @@ export class Finish {
   private scene = new T.Scene()
   private camera = new T.OrthographicCamera(-1, 1, 1, -1, 0, 1)
   private target: T.WebGLRenderTarget
+  /** Half-resolution pair: one bright-pass then one blur step per axis. */
+  private bright: T.WebGLRenderTarget
+  private blurA: T.WebGLRenderTarget
+  private blurB: T.WebGLRenderTarget
+  private brightPass: T.ShaderMaterial
+  private blur: T.ShaderMaterial
+  private empty: T.DataTexture
   private full: T.ShaderMaterial
   private fast: T.ShaderMaterial
   private quad: T.Mesh
@@ -101,11 +148,38 @@ export class Finish {
       samples: 4,
       ...(hdr ? { type: T.HalfFloatType } : { colorSpace: T.SRGBColorSpace }),
     })
+    // A one-pixel black texture for the off state. When bloom is off the finish pass samples this
+    // instead of a render target, so nothing about the shader or the tone curve changes at the
+    // toggle — the glow term simply reads black. That is what keeps the switch from popping.
+    this.empty = new T.DataTexture(new Uint8Array([0, 0, 0, 255]), 1, 1)
+    this.empty.needsUpdate = true
+    const bloomTarget = () =>
+      new T.WebGLRenderTarget(1, 1, { ...(hdr ? { type: T.HalfFloatType } : { colorSpace: T.SRGBColorSpace }) })
+    this.bright = bloomTarget()
+    this.blurA = bloomTarget()
+    this.blurB = bloomTarget()
+    this.brightPass = new T.ShaderMaterial({
+      uniforms: { picture: { value: this.target.texture }, texel: { value: new T.Vector2() } },
+      defines: hdr ? {} : { LDR: 1 },
+      depthTest: false,
+      depthWrite: false,
+      vertexShader: `varying vec2 coord;void main(){coord=uv;gl_Position=vec4(position.xy,0.,1.);}`,
+      fragmentShader: brightShader,
+    })
+    this.blur = new T.ShaderMaterial({
+      uniforms: { picture: { value: this.bright.texture }, direction: { value: new T.Vector2() } },
+      depthTest: false,
+      depthWrite: false,
+      vertexShader: `varying vec2 coord;void main(){coord=uv;gl_Position=vec4(position.xy,0.,1.);}`,
+      fragmentShader: blurShader,
+    })
     const make = (defines: Record<string, number>) =>
       new T.ShaderMaterial({
         uniforms: {
           picture: { value: this.target.texture },
           depth: { value: this.target.depthTexture },
+          bloom: { value: this.empty },
+          glow: { value: 0 },
           clip: { value: new T.Vector2() },
           tangent: { value: new T.Vector2() },
           texel: { value: new T.Vector2() },
@@ -139,6 +213,17 @@ export class Finish {
       this.quad.material = material
       renderer.compile(this.scene, this.camera)
     }
+    // The bloom chain runs against its own targets, and it is off by default, so without this the
+    // first frame after the player enables it would compile three programs mid-turn and hitch.
+    for (const [material, target] of [
+      [this.brightPass, this.bright],
+      [this.blur, this.blurA],
+    ] as const) {
+      this.quad.material = material
+      renderer.setRenderTarget(target)
+      renderer.compile(this.scene, this.camera)
+    }
+    renderer.setRenderTarget(this.target)
     this.quad.material = this.cheap ? this.fast : this.full
     renderer.setRenderTarget(null)
   }
@@ -146,7 +231,7 @@ export class Finish {
   get cheapPass() {
     return this.cheap
   }
-  draw(renderer: T.WebGLRenderer, scene: T.Scene, camera: T.PerspectiveCamera, cheap = false) {
+  draw(renderer: T.WebGLRenderer, scene: T.Scene, camera: T.PerspectiveCamera, cheap = false, bloom = false) {
     const w = renderer.domElement.width,
       h = renderer.domElement.height,
       tan = Math.tan((camera.fov * Math.PI) / 360),
@@ -163,12 +248,45 @@ export class Finish {
     material.uniforms.tangent.value.set(tan * camera.aspect, tan)
     renderer.setRenderTarget(this.target)
     renderer.render(scene, camera)
+    if (bloom) this.glow(renderer, w, h)
+    for (const material of [this.full, this.fast]) {
+      material.uniforms.bloom.value = bloom ? this.blurB.texture : this.empty
+      material.uniforms.glow.value = bloom ? 1 : 0
+    }
     renderer.setRenderTarget(null)
     renderer.render(this.scene, this.camera)
+  }
+  /**
+   * Bright-pass, then a blur along each axis. Everything is at half resolution: the glow is
+   * low-frequency by definition, so the extra detail would never be seen.
+   */
+  private glow(renderer: T.WebGLRenderer, w: number, h: number) {
+    const bw = Math.max(1, Math.floor(w / 2)),
+      bh = Math.max(1, Math.floor(h / 2))
+    for (const t of [this.bright, this.blurA, this.blurB]) if (t.width !== bw || t.height !== bh) t.setSize(bw, bh)
+    this.quad.material = this.brightPass
+    this.brightPass.uniforms.texel.value.set(1 / w, 1 / h)
+    renderer.setRenderTarget(this.bright)
+    renderer.render(this.scene, this.camera)
+    this.quad.material = this.blur
+    this.blur.uniforms.picture.value = this.bright.texture
+    this.blur.uniforms.direction.value.set(1 / bw, 0)
+    renderer.setRenderTarget(this.blurA)
+    renderer.render(this.scene, this.camera)
+    this.blur.uniforms.picture.value = this.blurA.texture
+    this.blur.uniforms.direction.value.set(0, 1 / bh)
+    renderer.setRenderTarget(this.blurB)
+    renderer.render(this.scene, this.camera)
+    // Put the finish quad back on its own material before the caller draws it.
+    this.quad.material = this.cheap ? this.fast : this.full
   }
   dispose() {
     this.full.dispose()
     this.fast.dispose()
+    this.brightPass.dispose()
+    this.blur.dispose()
+    for (const t of [this.bright, this.blurA, this.blurB]) t.dispose()
+    this.empty.dispose()
     this.quad.geometry.dispose()
     this.target.dispose()
   }

@@ -61,6 +61,7 @@ export function Settings({ game: g }: { game: Session }) {
         <h4>Rendering</h4>
         <Toggle name="Dynamic sun shadows" value={cfg.shadows} onChange={(shadows) => update({ shadows })} />
         <Toggle name="Reduce flashing" value={cfg.flash} onChange={(flash) => update({ flash })} />
+        <Toggle name="Bloom around lights" value={cfg.bloom} onChange={(bloom) => update({ bloom })} />
         <Range
           name="Render scale"
           min={0.45}

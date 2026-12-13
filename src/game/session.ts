@@ -40,6 +40,7 @@ export const defaults = {
   sensitivity: 1,
   fov: 64,
   shadows: true,
+  bloom: false,
   quality: 1,
   joystick: true,
   motion: true,

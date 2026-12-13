@@ -341,11 +341,20 @@ export class Illumination {
     }
     this.id = w.id
 
-    // Eyes open up in a dark room and close down again when the lamps strike.
+    // Eyes open up in a dark room and close down again when the lamps strike. Adaptation is not a
+    // single exponential: the cones settle in a fraction of a second and the rods take many
+    // seconds, so the curve is the sum of a fast and a slow term. Squinting against a lamp that
+    // has just struck is the fast term; the room coming back after a blackout is the slow one.
     const level = this.ambientAt(camera.position) + (day ? (outdoors ? 1.6 : 0.22) : 0)
     const target = 1.75 - 0.75 * Math.min(1, level / 0.9)
     if (first) this.exposure = target
-    else this.exposure += (target - this.exposure) * (1 - Math.exp(-dt * (target < this.exposure ? 3 : 1.1)))
+    else {
+      // Adaptation runs faster toward darkness than toward light: the iris closes quickly but the
+      // retina takes its time to bleach back.
+      const fast = 1 - Math.exp(-dt * (target < this.exposure ? 9 : 3.4))
+      const slow = 1 - Math.exp(-dt * (target < this.exposure ? 1.05 : 0.55))
+      this.exposure += (target - this.exposure) * (0.62 * fast + 0.38 * slow)
+    }
     this.busy = busy || Math.abs(target - this.exposure) > 0.02
     this.drift = drift
 
