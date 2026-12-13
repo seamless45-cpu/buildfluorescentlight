@@ -20,13 +20,96 @@
   -webkit-font-smoothing: antialiased;
   letter-spacing: -0.018em;
 }
+html,
+body {
+  height: 100%;
+}
 body {
   margin: 0;
   overscroll-behavior: none;
   overflow: hidden;
 }
-main.relative {
-  overflow: clip;
+/* The React root is the app's own box. It is not a styling detail: `main` is `height: 100%` of
+   this element, and an un-sized #root would collapse the whole shell to zero. */
+#root {
+  height: 100%;
+  isolation: isolate;
+}
+/*
+ * The app shell fills the viewport.
+ *
+ * `height: 100dvh` alone is a trap: on a browser that does not understand the unit (older Android
+ * WebViews among them) the declaration is dropped, the element falls back to `auto`, and because
+ * every child is absolutely positioned the whole app collapses to zero height — a blank page that
+ * is one flat colour. So the plain `vh` comes first and `dvh` refines it where it exists; the
+ * modern unit is the improvement, never the requirement.
+ */
+/* Shown only when no WebGL 2 context could be made. Opaque and above the HUD, so it is never
+   mistaken for a blank page. */
+/* The last-resort message when the app never starts. Above the static splash (z-index 40), so a
+   page that loaded its CSS but not its JavaScript still explains itself. */
+.startup-error {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  padding: 32px;
+  text-align: center;
+  background: #15191a;
+  color: #d8e0e1;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.startup-error h1 {
+  margin: 0 0 10px;
+  font-size: 17px;
+  font-weight: 620;
+}
+.startup-error p {
+  margin: 0 auto;
+  max-width: 46ch;
+  color: #9daaac;
+  overflow-wrap: anywhere;
+}
+.gl-error {
+  z-index: 60;
+  background: #15191a;
+  color: #d8e0e1;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.gl-error h1 {
+  margin: 0 0 10px;
+  font-size: 17px;
+  font-weight: 620;
+  letter-spacing: -0.01em;
+}
+.gl-error p {
+  margin: 0;
+  max-width: 46ch;
+  color: #9daaac;
+}
+.shell {
+  /* Position as well as height: every child of the shell is absolutely positioned, so without a
+     containing block they scatter against the viewport or collapse. Belt and braces with the
+     classes on the element itself. */
+  position: fixed;
+  inset: 0;
+  height: 100vh;
+  overflow: hidden;
+}
+/* Refine only where the unit exists. A duplicate declaration here would be collapsed by the CSS
+   minifier, which knows `dvh` is standard and cannot see that the runtime does not. */
+@supports (height: 100dvh) {
+  .shell {
+    height: 100dvh;
+  }
+}
+@supports (overflow: clip) {
+  .shell {
+    overflow: clip;
+  }
 }
 button {
   font: inherit;

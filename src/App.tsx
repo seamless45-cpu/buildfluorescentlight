@@ -70,7 +70,7 @@ export default function App() {
     }
   }, [game])
   return (
-    <main className="relative h-dvh w-screen overflow-hidden bg-[#101519] text-white select-none">
+    <main className="shell bg-[#101519] text-white select-none">
       <canvas
         className="absolute inset-0 h-full w-full touch-none outline-none"
         ref={canvas}
@@ -101,9 +101,21 @@ export default function App() {
       {game.panel === 'help' && <Help game={game} />}
       {game.panel === 'circuits' && <Circuits game={game} />}
       {game.panel === 'controls' && <Dimmer game={game} />}
+      {/*
+        The failure message has to be above everything else, including the HUD. Without a stacking
+        order it painted underneath the HUD, so a device that could not create a context showed a
+        blank page and no explanation: the worst possible outcome, because it looks like a bug in
+        the page rather than an unsupported device.
+      */}
       {error && (
-        <div role="alert" className="absolute inset-0 grid place-items-center p-8 bg-[#15191a] text-center">
-          A WebGL 2 graphics context is required. Enable hardware acceleration and reload.
+        <div role="alert" className="gl-error absolute inset-0 grid place-items-center p-8 text-center">
+          <div>
+            <h1>A WebGL 2 graphics context is required.</h1>
+            <p>
+              This browser could not create one. Enable hardware acceleration in its settings, update it, or try
+              another browser. On a phone, closing other tabs and reloading sometimes frees enough graphics memory.
+            </p>
+          </div>
         </div>
       )}
     </main>
