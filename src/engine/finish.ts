@@ -22,6 +22,8 @@ const fragmentShader = `
   }
   #endif
 
+  uniform vec3 adapt;
+
   void main(){
     vec3 src=texture2D(picture,coord).rgb;
 
@@ -60,6 +62,11 @@ const fragmentShader = `
     #endif
 
     src+=vec3(.002,.003,.004);
+    // Chromatic adaptation, done here because this pass owns its shader. The lamps are physically
+    // accurate and the eye is what discounts an illuminant, so the correction belongs on the
+    // finished image, not in the light. The adapt gain is applied per channel before tone mapping so
+    // the shoulder still rolls off the adapted values.
+    src*=adapt;
     gl_FragColor=vec4(src,1.);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
@@ -186,6 +193,7 @@ export class Finish {
           depth: { value: this.target.depthTexture },
           bloom: { value: this.empty },
           glow: { value: 0 },
+          adapt: { value: new T.Vector3(1, 1, 1) },
           clip: { value: new T.Vector2() },
           tangent: { value: new T.Vector2() },
           texel: { value: new T.Vector2() },
@@ -244,7 +252,14 @@ export class Finish {
   get cheapPass() {
     return this.cheap
   }
-  draw(renderer: T.WebGLRenderer, scene: T.Scene, camera: T.PerspectiveCamera, cheap = false, bloom = false) {
+  draw(
+    renderer: T.WebGLRenderer,
+    scene: T.Scene,
+    camera: T.PerspectiveCamera,
+    cheap = false,
+    bloom = false,
+    adapt?: T.Vector3,
+  ) {
     const w = renderer.domElement.width,
       h = renderer.domElement.height,
       tan = Math.tan((camera.fov * Math.PI) / 360),
@@ -254,6 +269,7 @@ export class Finish {
     // Reallocating a multisampled target throws its buffers away, so only touch the size when it
     // has really changed.
     if (this.target.width !== w || this.target.height !== h) this.target.setSize(w, h)
+    if (adapt) material.uniforms.adapt.value.copy(adapt)
     material.uniforms.clip.value.set(camera.near, camera.far)
     material.uniforms.texel.value.set(1 / w, 1 / h)
     material.uniforms.tangent.value.set(tan * camera.aspect, tan)

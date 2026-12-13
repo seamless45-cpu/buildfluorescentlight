@@ -634,7 +634,7 @@ export class Viewport {
     this.lastDraw = animated ? '' : look
     this.motesAt = time
     const started = performance.now()
-    this.finish.draw(this.renderer, this.scene, this.camera, cheap, game.settings.bloom)
+    this.finish.draw(this.renderer, this.scene, this.camera, cheap, game.settings.bloom, this.lights.adaptGain)
     this.renderCost = performance.now() - started
     this.painted = true
     // Only back-to-back repaints say how fast this machine draws; gaps after an idle pause do not.
@@ -648,7 +648,7 @@ export class Viewport {
       if (!this.compiled) {
         this.compiled = true
         this.finish.prepare(this.renderer, this.scene, this.camera)
-        this.finish.draw(this.renderer, this.scene, this.camera, false, game.settings.bloom)
+        this.finish.draw(this.renderer, this.scene, this.camera, false, game.settings.bloom, this.lights.adaptGain)
       }
       game.ready = true
       game.notify()

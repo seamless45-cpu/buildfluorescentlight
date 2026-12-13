@@ -18,6 +18,9 @@
 // ones from docs/fluorescent-physics.md where it does not: arc current and voltage, rated life in
 // hours and starts, lumen maintenance at 2000 h, warm-up to 80 % output, and how the maker's
 // cathode construction behaves at end of life.
+
+import { lampHex } from './lampcolor'
+
 import type { Tube } from './catalog'
 
 /** A manufacturer's engineering signature for its parts. */
@@ -200,10 +203,10 @@ export const tubeLines: TubeLine[] = [
     family: 'TL-D Super 80',
     phosphor: 'Triphosphor',
     colours: [
-      ['Warm white', '#ffcc91', '827'],
-      ['Cool white', '#ebf4ff', '840'],
-      ['Neutral white', '#ffe6be', '835'],
-      ['Daylight', '#c1deff', '865'],
+      ['Warm white', lampHex('827'), '827'],
+      ['Cool white', lampHex('840'), '840'],
+      ['Neutral white', lampHex('835'), '835'],
+      ['Daylight', lampHex('865'), '865'],
     ],
     hours: 15000,
     starts: 15000,
@@ -222,8 +225,8 @@ export const tubeLines: TubeLine[] = [
     family: 'TL-D Xtreme',
     phosphor: 'Triphosphor',
     colours: [
-      ['Cool white', '#ebf4ff', '840'],
-      ['Daylight', '#c1deff', '865'],
+      ['Cool white', lampHex('840'), '840'],
+      ['Daylight', lampHex('865'), '865'],
     ],
     hours: 50000,
     starts: 20000,
@@ -239,9 +242,9 @@ export const tubeLines: TubeLine[] = [
     family: 'TL-D 90 De Luxe',
     phosphor: 'Triphosphor',
     colours: [
-      ['Warm white', '#ffcc91', '930'],
-      ['Neutral white', '#ffe6be', '935'],
-      ['Cool white', '#ebf4ff', '940'],
+      ['Warm white', lampHex('930'), '930'],
+      ['Neutral white', lampHex('935'), '935'],
+      ['Cool white', lampHex('940'), '940'],
     ],
     hours: 12000,
     starts: 12000,
@@ -257,9 +260,9 @@ export const tubeLines: TubeLine[] = [
     family: 'LUMILUX',
     phosphor: 'Triphosphor',
     colours: [
-      ['Warm white', '#ffcc91', '830'],
-      ['Cool white', '#ebf4ff', '840'],
-      ['Daylight', '#c1deff', '865'],
+      ['Warm white', lampHex('830'), '830'],
+      ['Cool white', lampHex('840'), '840'],
+      ['Daylight', lampHex('865'), '865'],
     ],
     hours: 16000,
     starts: 16000,
@@ -277,8 +280,8 @@ export const tubeLines: TubeLine[] = [
     family: 'LUMILUX XT',
     phosphor: 'Triphosphor',
     colours: [
-      ['Cool white', '#ebf4ff', '840'],
-      ['Daylight', '#c1deff', '865'],
+      ['Cool white', lampHex('840'), '840'],
+      ['Daylight', lampHex('865'), '865'],
     ],
     hours: 36000,
     starts: 18000,
@@ -294,9 +297,9 @@ export const tubeLines: TubeLine[] = [
     family: 'OCTRON',
     phosphor: 'Triphosphor',
     colours: [
-      ['Warm white', '#ffcc91', '830'],
-      ['Cool white', '#ebf4ff', '840'],
-      ['Daylight', '#c1deff', '865'],
+      ['Warm white', lampHex('830'), '830'],
+      ['Cool white', lampHex('840'), '840'],
+      ['Daylight', lampHex('865'), '865'],
     ],
     hours: 14000,
     starts: 14000,
@@ -314,9 +317,9 @@ export const tubeLines: TubeLine[] = [
     family: 'F-Prima',
     phosphor: 'Halophosphate',
     colours: [
-      ['Warm white', '#ffe1b8', 'WW'],
-      ['Cool white', '#dceaff', 'CW'],
-      ['Daylight', '#c6dcff', 'D'],
+      ['Warm white', lampHex('WW'), 'WW'],
+      ['Cool white', lampHex('CW'), 'CW'],
+      ['Daylight', lampHex('D'), 'D'],
     ],
     hours: 9000,
     starts: 9000,
@@ -335,8 +338,8 @@ export const tubeLines: TubeLine[] = [
     family: 'F-Polylux',
     phosphor: 'Triphosphor',
     colours: [
-      ['Cool white', '#ebf4ff', '840'],
-      ['Daylight', '#c1deff', '865'],
+      ['Cool white', lampHex('840'), '840'],
+      ['Daylight', lampHex('865'), '865'],
     ],
     hours: 13000,
     starts: 13000,
@@ -354,8 +357,8 @@ export const tubeLines: TubeLine[] = [
     family: 'LS Arctic',
     phosphor: 'Triphosphor',
     colours: [
-      ['Cool white', '#ebf4ff', '840'],
-      ['Daylight', '#c1deff', '865'],
+      ['Cool white', lampHex('840'), '840'],
+      ['Daylight', lampHex('865'), '865'],
     ],
     hours: 18000,
     starts: 16000,

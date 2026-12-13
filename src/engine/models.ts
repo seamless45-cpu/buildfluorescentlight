@@ -157,7 +157,7 @@ export function transmission(s: Spec) {
   return s.style === 'exit' ? 0.45 : 0.76
 }
 
-function hardware(g: T.Group, p: Part, s: Spec, detail: boolean) {
+function hardware(g: T.Group, s: Spec, detail: boolean) {
   const l = length(s),
     w = s.width!,
     d = tubeDiam[s.tube!],
@@ -165,7 +165,14 @@ function hardware(g: T.Group, p: Part, s: Spec, detail: boolean) {
   const slim = ['slim', 'under', 'cove', 'retail', 'handlamp'].includes(style)
   const enclosed = ['vapor', 'sealed', 'weather', 'utility', 'cleanroom'].includes(style),
     pitch = w / s.lamps!
-  switch (p.sku) {
+  // Keyed on the part's *style*, not its catalogue SKU.
+  //
+  // These used to be `switch (p.sku)` with cases like 'socket' and 'block'. That worked only while
+  // every hardware SKU was literally the style name. The branded holders (BJB 26.431, Vossloh-
+  // Schwabe 156, …) carry their own SKUs with `style: 'socket'`, so they matched no case, the
+  // function returned an empty group, and those parts drew nothing at all in the inventory — a
+  // blank tile with a real name on it. `s.style` is the field that was meant to be asked.
+  switch (s.style) {
     case 'bracket': {
       box(g, steel, 0, 0, 0.003, 0.064, w * 0.79, 0.006)
       box(g, graphite, 0, 0, 0.008, 0.039, w * 0.6, 0.004)
@@ -267,6 +274,14 @@ function hardware(g: T.Group, p: Part, s: Spec, detail: boolean) {
       if (!guard)
         for (const i of [-1, 1])
           box(g, enclosed ? graphite : enamel, 0, i * (w * 0.5 + 0.004), -0.028, size, 0.009, 0.056)
+      break
+    }
+    default: {
+      // Never return nothing. A style this switch does not know about is a catalogue addition that
+      // was not given a model; a small neutral part is a visible prompt to add one, where an empty
+      // group is an invisible bug.
+      box(g, graphite, 0, 0, 0, 0.028, 0.018, 0.012)
+      box(g, brass, 0, 0, 0.009, 0.02, 0.007, 0.003)
       break
     }
   }
@@ -433,7 +448,7 @@ function fixture(root: T.Group, e: Part, mode: View, detail: boolean, lights?: L
       electrical(q, p, 'assembled', detail)
       decorate(q, p, 'assembled')
     }
-    if (sub.kind === 'hardware') hardware(q, p, s, detail)
+    if (sub.kind === 'hardware') hardware(q, s, detail)
     if (detail) batch(q)
   }
   if (lights) for (const rig of lights) rig.starter = glows.get(rig.index)
@@ -505,7 +520,7 @@ export function model(e: Part, mode: View = 'assembled', detail = true, lights?:
   if (special(g, e, mode)) return g
   if (s.kind === 'fixture') fixture(g, e, mode, detail, lights)
   else if (s.kind === 'tube') tube(g, e, mode, detail)
-  else if (s.kind === 'hardware') hardware(g, e, specs.twin, detail)
+  else if (s.kind === 'hardware') hardware(g, specs.twin, detail)
   else if (s.kind === 'mount' || isRoute(s) || s.sku === 'bend') accessory(g, s)
   else {
     electrical(g, e, mode, detail)

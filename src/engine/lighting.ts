@@ -2,6 +2,7 @@ import * as T from 'three'
 import { length, specs, type Part } from '../game/catalog'
 import type { Ambience } from '../game/audio'
 import { LampSim } from '../game/power'
+import { unitLuminance } from '../game/lampcolor'
 import { templates } from '../game/world'
 import type { Session } from '../game/session'
 import { beam, suspension, transmission, type LampRig } from './models'
@@ -47,6 +48,9 @@ export class Illumination {
   drift = false
   /** Eye adaptation, applied as tone-mapping exposure. */
   exposure = 1
+  /** Chromatic adaptation gain, from the colour of the light at the camera. */
+  readonly adaptGain = new T.Vector3(1, 1, 1)
+  private adaptTint = new T.Vector3(1, 1, 1)
   /** Sound cues for the player, summed over the lamps nearest the camera. */
   readonly sound: Ambience = {
     hum: 0,
@@ -161,13 +165,28 @@ export class Illumination {
     irradiance.needsUpdate = true
   }
   /** Indirect light level around a point, read back from the CPU copy of the volume. */
-  private ambientAt(p: T.Vector3) {
+  private volumeCell(p: T.Vector3) {
     const cell = (v: number, n: number) => Math.min(n - 1, Math.max(0, Math.floor(v * n)))
     const x = cell(p.x * volumeScale.x + 0.5, nx),
       y = cell(p.y * volumeScale.y, ny),
       z = cell(p.z * volumeScale.z + 0.5, nz)
-    const i = 4 * (x + nx * (y + ny * z))
+    return 4 * (x + nx * (y + ny * z))
+  }
+  private ambientAt(p: T.Vector3) {
+    const i = this.volumeCell(p)
     return (volumeData[i] * 0.3 + volumeData[i + 1] * 0.6 + volumeData[i + 2] * 0.1) / 63
+  }
+  /** The colour of the light at a point, as the probe volume holds it. */
+  private ambientColorAt(p: T.Vector3, out: T.Vector3) {
+    const i = this.volumeCell(p)
+    const r = volumeData[i] / 63,
+      g = volumeData[i + 1] / 63,
+      b = volumeData[i + 2] / 63
+    const luma = 0.2126 * r + 0.7152 * g + 0.0722 * b
+    if (luma < 0.004) return out.set(1, 1, 1)
+    // Normalise to unit luminance: it is the *hue* of the illuminant that gets discounted, not its
+    // brightness, which the exposure term already handles.
+    return out.set(r / luma, g / luma, b / luma)
   }
 
   update(now: number, camera: T.Camera, dt: number, frameGap = dt) {
@@ -233,6 +252,16 @@ export class Illumination {
         if (frameGap > dt + 0.02) sim.catchUp(frameGap - dt)
 
         c.set(ts.color!)
+        /*
+         * Compensate the colour's own luminance.
+         *
+         * `c` is a pure chromaticity: sRGB cannot hold a saturated 2700 K at full brightness, so
+         * the warm lamps arrive dimmer than the cool ones even at identical wattage. Dividing by
+         * the colour's luminance puts the brightness back where the physics says it belongs — the
+         * power term — so a warm room is as bright as a cool one, only warmer. Without this the
+         * 827 lamps lit the workshop at roughly half the level of the 865s for no stated reason.
+         */
+        c.multiplyScalar(unitLuminance([c.r, c.g, c.b]))
         if (ts.phosphor === 'Halophosphate') {
           c.r *= 0.93
           c.b *= 0.854
@@ -358,6 +387,24 @@ export class Illumination {
     this.busy = busy || Math.abs(target - this.exposure) > 0.02
     this.drift = drift
 
+    /*
+     * Chromatic adaptation, from the light the camera is standing in.
+     *
+     * `tint` is the illuminant's hue (unit luminance). The gain that cancels it is its reciprocal,
+     * but only partially: the eye discounts an illuminant over a few seconds and never completely,
+     * and a fully neutralised room looks grey and lifeless. `strength` is how much of the cast is
+     * removed — enough that a 2700 K room reads as warm-white rather than amber, not so much that
+     * the difference between a warm and a cool installation disappears.
+     */
+    const tint = this.ambientColorAt(camera.position, this.adaptTint)
+    const strength = 0.45
+    this.adaptGain.set(
+      1 + (1 / Math.max(0.2, tint.x) - 1) * strength,
+      1 + (1 / Math.max(0.2, tint.y) - 1) * strength,
+      1 + (1 / Math.max(0.2, tint.z) - 1) * strength,
+    )
+
+
     const closest = this.lamps.filter((l) => l.power > 0).sort((a, b) => b.score - a.score)
     const spot = this.keyLight,
       primary = closest[0]
@@ -385,7 +432,14 @@ export class Illumination {
       light.position.copy(lamp.pos)
       light.color.copy(lamp.color)
       light.intensity = lamp.power * (i === 0 && spot?.castShadow ? 0.58 : 1)
-      light.distance = Math.min(9, 4 + len * 1.52)
+      /*
+       * `distance` is a *cutoff*, not a falloff: past it the light contributes exactly nothing. That
+       * is not a thing lamps do, and it was visible — walk away from a lit batten and the wall went
+       * black in a ring rather than fading. The cutoff has to exist for the shader's windowing, but
+       * it is pushed well past where the inverse-square term has already died (about 2% at this
+       * radius), so what a player sees is the physical falloff and not the window.
+       */
+      light.distance = Math.min(28, 12 + len * 2.6)
       tubeAxes[i]
         .copy(lamp.axis)
         .transformDirection(camera.matrixWorldInverse)
