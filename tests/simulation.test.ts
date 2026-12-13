@@ -16,7 +16,7 @@ import {
   type Part,
 } from '../src/game/catalog'
 import { createWorld, detachPart, guideCable, route, templates, type World, type Link } from '../src/game/world'
-import { currentSku, gearFor, profiles, starterFor, tubeFor } from '../src/game/catalog'
+import { ballastAt, currentSku, gearFor, profiles, specs, starterFor, tubeFor } from '../src/game/catalog'
 import { LampSim, solve, type Run } from '../src/game/power'
 import {
   MAINS_HZ,
@@ -169,7 +169,21 @@ test('Every housing ships without gear and accepts independently fitted compatib
   }
   const c = solve(w)
   assert.equal(c.faults.size, 0)
-  for (const rows of c.runs.values()) assert.ok(rows.every((r) => r.drive === 1))
+  /*
+   * Correctly matched gear runs the lamp at its design current, which is a drive of 1 *times the
+   * ballast's own factor* — not exactly 1. Ballast factor is a published property of the ballast
+   * (a deliberately under-driven "low energy" unit really does make less light from the same
+   * tube), so it belongs in the drive. What the test is protecting is that nothing is *refused*
+   * and that the lamp runs at its design point, which means a factor-sized multiple of 1.
+   */
+  for (const [id, rows] of c.runs) {
+    const gear = ballastAt(w.objects.find((o) => o.id === id)!, 0)
+    const factor = gear ? (specs[gear.sku].factor ?? 1) : 1
+    assert.ok(
+      rows.every((r) => Math.abs(r.drive - factor) < 1e-9),
+      `expected drive ${factor}, got ${rows.map((r) => r.drive).join(',')}`,
+    )
+  }
 })
 
 test('Nothing is refused, and mismatches are reported instead of blocked', () => {
@@ -268,7 +282,9 @@ test('Independent switch channels, dimmer incompatibility and faults gate the su
   link(w, sw, second, 1)
   sw.channels[0] = 0
   assert.ok(sample().every((r) => !r.drive))
-  assert.equal(sample(second)[0].drive, 1)
+  // The second circuit is on its own switched channel and stays lit; its drive is its ballast's
+  // factor (HF-Matchbox is deliberately under-driven gear at 0.86), not a bare 1.
+  assert.equal(sample(second)[0].drive, specs['gear-philips-hf-matchbox-t8-4'].factor)
   sw.channels[0] = 1
   l.fault = true
   assert.ok(sample().every((r) => !r.drive))
@@ -276,7 +292,14 @@ test('Independent switch channels, dimmer incompatibility and faults gate the su
   link(w, d, f)
   d.level = 0.325
   assert.equal(sample()[0].issue, 'Ballast not dimmable')
-  assert.equal(sample()[1].drive, 0.325)
+  /*
+   * A dimmer at 32.5% drives the lamp at 32.5% of what that ballast would deliver at full — so the
+   * expected drive is the level *times the ballast's own factor*, not the level alone. The dimmable
+   * gear here is a Tridonic PC Dim at 0.97, so a bare `=== 0.325` only holds if ballast factor is
+   * being ignored, which it was.
+   */
+  const dimFactor = specs['gear-tridonic-pcdim-t8-4'].factor ?? 1
+  assert.equal(sample()[1].drive, 0.325 * dimFactor)
   sample()[1].lamp!.age = 1
   assert.equal(sample()[1].issue, 'Spent tube')
   src.channels[0] = 0
@@ -493,7 +516,7 @@ test('A dimmed feed is not bypassed by a direct wire, and dead hardware is repor
   link(w2, src2, f2)
   const run2 = solve(w2).runs.get(f2.id)![0]
   assert.equal(run2.issue, '', 'the lamp still runs')
-  assert.equal(run2.drive, 1)
+  assert.equal(run2.drive, specs['gear-philips-hf-matchbox-t8-4'].factor, 'at this gear factor, not a bare 1')
   assert.equal(run2.fit, 'underheat')
   assert.match(run2.why ?? '', /no circuit to interrupt/)
 })
@@ -506,7 +529,7 @@ test('A failed ballast stops the lamp; a failed tube is spent, not merely dim', 
   const gear = put(f, 'gear-philips-hf-matchbox-t8-4')
   put(f, 'line-philips-tl-dsuper80-t8-4-840')
   link(w, src, f)
-  assert.equal(solve(w).runs.get(f.id)![0].drive, 1)
+  assert.equal(solve(w).runs.get(f.id)![0].drive, specs['gear-philips-hf-matchbox-t8-4'].factor)
   gear.fault = true
   const run = solve(w).runs.get(f.id)![0]
   assert.equal(run.issue, 'Ballast failure')
@@ -681,4 +704,81 @@ test('A stuck starter holds both cathodes hot and never lights the tube', () => 
     if (bothHot > 60) seen = true
   }
   assert.ok(seen, 'a worn glow starter can weld shut')
+})
+
+test('Gear buys light: ballast factor, cathode fall and spectral sway are real quantities', () => {
+  const put = (e: ReturnType<typeof part>, sku: string) => {
+    const { slot, error } = fit(e, specs[sku])
+    assert.equal(error, undefined, `${sku}: ${error}`)
+    insert(e, part(sku), slot)
+  }
+  const build = (gear: string, starter?: string) => {
+    const w = createWorld('empty'),
+      source = part('power'),
+      f = part('single')
+    w.objects.push(source, f)
+    put(f, gear)
+    // A preheat choke needs its can fitted *before* the tube: the starter sits in the same circuit
+    // and the holder is taken once the tube is in.
+    if (starter) put(f, starter)
+    put(f, 'line-philips-tl-dsuper80-t8-4-840')
+    link(w, source, f)
+    return { w, run: solve(w).runs.get(f.id)![0] }
+  }
+
+  /*
+   * Ballast factor is a published figure per ballast, and it is the reason two rooms with the same
+   * tubes look different. Cheap under-driven gear makes less light from the same tube; that has to
+   * reach the drive, or the workshop is lit by a fictional average ballast.
+   */
+  const cheap = build('gear-philips-hf-matchbox-t8-4'),
+    good = build('gear-osram-quicktronic-t8-4')
+  assert.ok(specs['gear-philips-hf-matchbox-t8-4'].factor! < 0.9)
+  assert.equal(cheap.run.drive, specs['gear-philips-hf-matchbox-t8-4'].factor)
+  assert.equal(good.run.drive, 1)
+  assert.ok(cheap.run.drive < good.run.drive, 'under-driven gear delivers less')
+
+  /*
+   * Cathode fall is frequency-dependent: roughly 10 V per electrode at 50 Hz, 6 V at 45 kHz, because
+   * the ion space charge survives between half-cycles and the cathode spot stays hot. It is the
+   * power the electrodes absorb, so it is a real part of why HF gear is kinder to lamps.
+   */
+  const magnetic = build('gear-sylvania-magneticchoke-t8-4', 'can-philips-s10')
+  const hf = build('gear-osram-quicktronic-t8-4')
+  const step = (run: Run) => {
+    const sim = new LampSim(7)
+    for (let i = 0; i < 900; i++) sim.step(1 / 60, run)
+    return sim
+  }
+  assert.equal(step(magnetic.run).detail.cathodeFall, 10, '50 Hz choke: 10 V per electrode')
+  assert.equal(step(hf.run).detail.cathodeFall, 6, '45 kHz gear: 6 V per electrode')
+
+  /*
+   * A magnetic arc ripples, and the ripple is *wavelength-dependent*: the 405/436 nm ion lines
+   * collapse at low current while the 546/611 nm lines hold on, so the surviving average light is
+   * redder. The depth is what shading keys the skew on, so it has to be present on a choke and
+   * absent on HF gear.
+   */
+  const m = step(magnetic.run)
+  assert.ok(m.detail.ripple > 0.2, `a choke ripples (${m.detail.ripple})`)
+  assert.equal(step(hf.run).detail.ripple, 0, 'HF gear does not')
+})
+
+test('Ballast factor spans the real market and every ballast carries one', () => {
+  const gear = catalog.filter((s) => s.kind === 'magnetic' || s.kind === 'electronic')
+  assert.ok(gear.length > 20, `ballast lines (${gear.length})`)
+  // Every ballast has a published factor, and none is nonsense.
+  for (const g of gear) {
+    assert.ok(typeof g.factor === 'number', `${g.sku} has no ballast factor`)
+    assert.ok(g.factor! >= 0.78 && g.factor! <= 1.15, `${g.sku} factor ${g.factor} is outside the market`)
+  }
+  const all = gear.map((g) => g.factor!)
+  // The spread is the point: identical tubes on different gear must not all look the same.
+  assert.ok(Math.min(...all) <= 0.88, 'an under-driven ballast exists')
+  assert.ok(Math.max(...all) >= 1.0, 'a reference or high-output ballast exists')
+  assert.ok(Math.max(...all) - Math.min(...all) > 0.1, 'the spread is visible, not cosmetic')
+  // Instant-start gear is the cheapest and the hardest on lamps, and it shows here.
+  const instant = gear.filter((g) => g.start === 'Instant')
+  assert.ok(instant.length > 0)
+  for (const g of instant) assert.ok(g.factor! < 1, `${g.sku} instant-start gear is under-driven`)
 })

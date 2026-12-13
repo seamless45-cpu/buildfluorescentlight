@@ -1,5 +1,7 @@
 import { ballastAt, bySlot, judge, specs, starterAt, usesStarter, type Install, type Part } from './catalog'
 import {
+  cathodeFall,
+  FALL_GLOW_V,
   endBlackening,
   lumenDepreciation,
   mercuryOutput,
@@ -27,6 +29,15 @@ export interface Run {
   heat?: number
   /** Why the gear does not suit the lamp, when it does not. */
   why?: string
+  /**
+   * Air temperature around the lamp, in °C, as it settles in service.
+   *
+   * A tube's output is governed by its cold-spot temperature, and the cold spot runs at the *air*
+   * temperature plus whatever the fixture traps. A surface batten in a corridor sits near room
+   * temperature; a sealed or recessed luminaire runs far hotter, which is exactly the case the
+   * makers' derating curves exist for. Defaults to the standard 25 °C rating point.
+   */
+  ambient?: number
 }
 export interface Circuit {
   feeds: Map<string, Feed>
@@ -126,8 +137,33 @@ export function solve(w: World): Circuit {
         gear,
         starter,
         issue,
-        // The drive is the supply, shaped by the mismatch: a weak choke cannot sustain a full arc.
-        drive: !issue && feed ? feed.power * Math.min(1.35, verdict?.drive ?? 1) : 0,
+        /*
+         * The drive is the supply, shaped by the mismatch and by the gear's own ballast factor.
+         *
+         * Ballast factor is the fraction of the lamp's *rated* lumens the gear delivers, and it is
+         * a published number per ballast: a cheap under-driven "low energy" unit at 0.86 genuinely
+         * makes less light from the same tube than a reference ballast at 1.0, and a high-output
+         * one at 1.1 makes more. Folding it in here means the workshop is lit by the gear that is
+         * actually fitted — the same tube on two different ballasts gives two different rooms,
+         * which is true and was not previously expressible.
+         */
+        drive: !issue && feed
+          ? feed.power * Math.min(1.35, verdict?.drive ?? 1) * (gear ? (specs[gear.sku].factor ?? 1) : 1)
+          : 0,
+        /*
+         * The air the tube actually sits in.
+         *
+         * A fluorescent lamp's output is set by its cold spot, and the cold spot sits where the
+         * coolest part of the envelope is — which for a T8 is the middle of the tube, and for a T5
+         * the labelled end. What it settles at is not the room temperature but the room plus what
+         * the fixture traps: an open batten is within a couple of degrees of the air, while a
+         * sealed or recessed luminaire runs 15-25 °C hotter. That is exactly why the makers'
+         * derating curves exist, and why a T5 (optimum 35 °C) thrives in a sealed fitting that a
+         * T8 (optimum 25 °C) would be over-driven in.
+         *
+         * `s.cover` is the catalogue's own flag for a fixture with a diffuser or a sealed body.
+         */
+        ambient: (s.cover ? 46 : 26) + (s.lamps ?? 1) * 1.2,
         fit: verdict?.fit,
         heat: verdict?.heat ?? 0,
         why: verdict && verdict.fit !== 'good' ? verdict.why : undefined,
@@ -661,7 +697,7 @@ export class LampSim {
     // A tube with both cathodes failed cannot carry an arc at all; one failed cathode rectifies.
     const rectifying = glowEnds[0] > 0.5 !== glowEnds[1] > 0.5 ? 1 : glowEnds[0] > 0.5 ? 2 : 0
     // Lumen depreciation from hours, plus the dead phosphor in the blackened end bands.
-    const eaten = lumenDepreciation(age, spec.phosphor)
+    const eaten = lumenDepreciation(age, spec.phosphor, spec.maintain)
     const bandLoss = 1 - Math.min(0.42, endBlackening(age, lamp.starts ?? 0, brand?.bias ?? 1) * 0.5)
     const rated =
       run.drive *
@@ -697,7 +733,10 @@ export class LampSim {
     // so it is taken from the *unclamped* value. Reading it from the clamped one made this zero
     // always, and an overdriven lamp simply got brighter than its rating.
     const overdrive = Math.max(0, this.pressure - 1)
-    const steady = mercuryOutput(fill_pressure) * (1 - 0.22 * overdrive)
+    // Tube family and the room it is in, both of which change the mercury pressure the lamp settles at.
+    // `ambient` comes from the fitting's surroundings; a sealed luminaire runs well above the room.
+    const steady =
+      mercuryOutput(fill_pressure, spec.tube, run.ambient ?? 25) * (1 - 0.22 * overdrive)
     let level = 0,
       swirl = 0,
       starter = 0,
@@ -819,7 +858,10 @@ export class LampSim {
     o.rawGlow = glowEnds
     this.detail.ripple = ripple
     this.detail.rectifying = rectifying
-    this.detail.cathodeFall = glowEnds[0] > 0 || glowEnds[1] > 0 ? 180 : 12
+    // The cathode fall is the power the electrodes absorb, and it depends on the gear's frequency:
+    // about 10 V per electrode on a 50 Hz magnetic choke, 6 V on 45 kHz electronic gear.
+    this.detail.cathodeFall =
+      glowEnds[0] > 0 || glowEnds[1] > 0 ? FALL_GLOW_V : cathodeFall(b.kind === 'electronic' ? 45000 : 50)
     // The coating holds light only while the arc is running; a lamp that fails to strike leaves a
     // black tube, not a glowing one. What is left then fades at the phosphor's own rate.
     this.after = this.decay(dt, this.phase === 'run' || this.phase === 'spread' ? o.intensity : 0, spec)

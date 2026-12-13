@@ -102,7 +102,13 @@ export interface Spec {
   watts?: number
   minW?: number
   tint?: string
+  /** The printed colour code: 827, 840, CW. The tens digit is CRI and the last two are CCT/100. */
+  code?: string
   phosphor?: string
+  /** Rated life in hours, the starts it is rated at, and rated lumen maintenance at 40% of it. */
+  hours?: number
+  starts?: number
+  maintain?: number
   lamps?: number
   width?: number
   start?: string
@@ -116,6 +122,15 @@ export interface Spec {
   current?: number
   /** Mains current a choke is built for, in the same arbitrary units. */
   rated?: number
+  /**
+   * Ballast factor: the fraction of the lamp's rated lumens this gear produces.
+   *
+   * ANSI C82.1 sets a floor of 0.925 for a "normal" ballast, but the real market runs from about
+   * 0.78 for deliberately under-driven low-energy gear to 1.15 for high-output gear. It is the
+   * single biggest reason two rooms with identical fittings and identical tubes can look
+   * different, and the catalogue had no notion of it at all.
+   */
+  factor?: number
   /**
    * The design a manufacturer brought to the lamp: its base, its seating method and, for tubes,
    * how hard the filament is driven and how efficient the coating is. Same-rated lamps from
@@ -483,6 +498,7 @@ for (const line of tubeLines) {
         watts,
         tint: name,
         color,
+        code,
         phosphor: line.phosphor,
         internal: true,
         make: brand.make,
@@ -519,6 +535,7 @@ for (const line of ballastLines) {
       make: brand.make,
       brand,
       brandKey: line.maker,
+      factor: line.factor,
       lineage: { family: line.family, loss: line.loss },
       note: line.note,
       ...(line.dim ? { dim: true } : {}),
@@ -540,6 +557,7 @@ for (const line of ballastLines) {
       make: brand.make,
       brand,
       brandKey: line.maker,
+      factor: line.factor,
       lineage: { family: line.family, loss: line.loss },
       note: line.note + ', two-lamp version',
       ...(line.dim ? { dim: true } : {}),

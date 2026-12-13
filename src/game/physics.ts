@@ -100,9 +100,28 @@ export function cathodeHeat(lampAmps: number) {
 export const EMISSION_C = 800
 export const RUN_C = 1050
 export const EVAPORATE_C = 1300
-/** Cathode fall: volts dropped at each electrode. Glow mode is hundreds, an arc is about 10-15. */
+/**
+ * Cathode fall: the volts dropped at each electrode.
+ *
+ * Glow mode — a cold electrode emitting by ion bombardment — needs several hundred volts, which is
+ * why a lamp that will not strike draws a high voltage across itself. A thermionic arc drops to
+ * 10-15 V, but the exact figure is not constant: it falls with frequency because the ion space
+ * charge in front of the electrode persists between half-cycles, so the discharge stays
+ * concentrated on one cathode spot that is efficiently heated. Measured values are about 11 V on
+ * DC, 10 V at 50 Hz and 6 V at 43 kHz.
+ *
+ * That is not a cosmetic difference. The cathode fall is power dissipated *at the electrode*, so a
+ * magnetic installation spends nearly twice as much of each half-cycle bombarding its own cathodes
+ * as an electronic one does, and that is a real part of why lamps last longer on high-frequency
+ * gear.
+ */
 export const FALL_GLOW_V = 180
-export const FALL_ARC_V = 12
+/** Thermionic cathode fall at a given operating frequency, in volts per electrode. */
+export function cathodeFall(frequency: number) {
+  if (frequency >= 20000) return 6
+  // 10 V at mains, easing toward the DC figure as the frequency falls away.
+  return frequency <= 0 ? 11 : 10
+}
 /**
  * What the glow starter does, in seconds. A bimetal strip in a small argon-filled bulb: the
  * 100 Hz-ignited glow discharge heats it until the contacts close (0.3-1.5 s), the cathodes then
@@ -167,13 +186,32 @@ export function blackenedLength(age: number, starts: number, tubeLength: number)
   return Math.min(tubeLength * 0.28, reach)
 }
 /**
- * Lumen depreciation. A triphosphor T8 keeps about 95% of its output to 2 000 h and is usually
- * replaced at 70% (halophosphate drops faster). The end bands contribute their own loss on top,
- * because that part of the phosphor no longer makes light.
+ * Lumen depreciation over life, from manufacturers' published curves.
+ *
+ * This was set far too steep. A modern triphosphor T8 is a remarkably stable lamp: every major
+ * maker publishes 94-95% lumen maintenance at 40% of rated life, and the best hold L95 to end of
+ * life (Philips 700-series ALTO: 95%, Keystone XL: 94% at 14 400 h). The old curve had a 36 W T8
+ * down to 74% by the time it was due for replacement, which dimmed a whole workshop over the
+ * hours. Halophosphate is genuinely worse and genuinely yellows — 79-80% is the honest figure for
+ * a T12 that has run its life — but it is not three quarters.
+ *
+ * `maintain` is the maker's own rated maintenance at 40% of life where the catalogue carries one
+ * (0.94-0.96), so the curve bends to the lamp being modelled rather than to a single constant.
+ * At age 0 the lamp is at *initial* lumens, so the curve starts flat and falls away slowly: real
+ * maintenance is nearly linear in the second half of life and slightly curved before it.
  */
-export function lumenDepreciation(age: number, phosphor?: string) {
-  const k = phosphor === 'Halophosphate' ? 0.4 : 0.26
-  return Math.max(0.45, 1 - k * Math.pow(Math.max(0, age), 1.15))
+export function lumenDepreciation(age: number, phosphor?: string, maintain?: number) {
+  const a = Math.min(1, Math.max(0, age))
+  // Rated maintenance at 40% of life, from the maker's data (0.94-0.96 for a triphosphor T8).
+  const at40 = phosphor === 'Halophosphate' ? 0.79 : (maintain ?? 0.95)
+  // And the end of rated life, which is a little lower again.
+  const at100 = phosphor === 'Halophosphate' ? 0.72 : Math.max(0.86, at40 - 0.02)
+  // At age 0 the lamp is new, so it starts at 1.0 — not at its 40%-of-life figure, which is what
+  // the previous version of this curve did. Most of the drop happens in the first few hundred
+  // hours, so the decay is steeper early and nearly linear after that.
+  const early = Math.min(1, a / 0.4)
+  const late = Math.max(0, (a - 0.4) / 0.6)
+  return 1 - (1 - at40) * Math.pow(early, 0.45) - (at40 - at100) * late
 }
 /**
  * A cold tube. Mercury pressure is set by the coldest spot on the envelope, and it only reaches
@@ -182,13 +220,59 @@ export function lumenDepreciation(age: number, phosphor?: string) {
  * the warm-up range, which is what the simulation's `warm` state means.
  */
 export const COLD_SPOT_C = 40
-export function mercuryOutput(warm: number) {
-  // 0 = stone cold, 1 = at design cold-spot temperature. The curve is the measured shape: almost
-  // nothing below 20 °C, then a steep rise, then a plateau.
-  const c = 20 + 25 * Math.min(1, Math.max(0, warm))
+/**
+ * Luminous output as a function of ambient temperature, for the three tube families.
+ *
+ * Fluorescent output is governed by the mercury vapour pressure at the coldest spot on the
+ * envelope, and that pressure is exponentially sensitive to temperature in *both* directions: too
+ * cold and there are too few mercury atoms to excite (the lamp goes pink and dim as the argon fill
+ * takes over), too hot and the atoms re-absorb each other's 254 nm radiation and convert it to
+ * heat. The optimum is 0.8 Pa at a 40 °C cold spot.
+ *
+ * The old curve here only modelled the cold side, and it mapped `warm` onto a cold-spot range that
+ * never exceeded 45 °C, so the hot side did not exist and every tube type behaved identically. In
+ * reality the optimum *ambient* differs by family, because the cold spot sits somewhere different:
+ *
+ *   T8 / T12   optimum 25 °C ambient, cold spot in the middle of the tube
+ *   T5 / T16   optimum 35 °C ambient, cold spot at the labelled end
+ *
+ * and the curves fall away with real steepness either side. These are the published shapes: T8 at
+ * 5 °C makes about a third of its output; a T8 in a sealed, unventilated fitting at 50 °C makes
+ * about 85%; a T5 holds up much better in the heat and much worse in the cold.
+ */
+export function mercuryOutput(warm: number, tube?: string, ambientC = 25) {
+  // `warm` is 0..1 of the way to the design cold-spot temperature; scale it to a cold-spot range.
+  const a = Math.min(1.4, Math.max(0, warm))
+  const c = 20 + 25 * Math.min(1, a)
+  // Vapour pressure via the Clausius-Clapeyron form, in arbitrary but consistent units.
   const p = Math.exp(-4100 / (c + 273.15))
   const best = Math.exp(-4100 / (COLD_SPOT_C + 273.15))
-  return Math.min(1, p / best)
+  const pressure = p / best
+  /*
+   * The hot side: above the optimum the mercury atoms quench each other's resonance radiation.
+   * A slow roll-off measured against *cold-spot* temperature, not against pressure. Keying it to
+   * `pressure - 1` never fired, because `pressure` is already normalised to 1 at the design point
+   * and `cold` clamps it there — so the lamp could be driven hotter and hotter with no penalty.
+   */
+  const hot = c > COLD_SPOT_C ? 1 / (1 + 0.00042 * (c - COLD_SPOT_C) ** 2) : 1
+  const cold = Math.min(1, pressure)
+  let out = cold * hot
+  /*
+   * The ambient derating, which the pressure term above cannot express because the simulation does
+   * not carry a room temperature for the fitting. It is the shape the makers publish, centred on
+   * each family's own optimum, and it is what makes a T5 in a warehouse behave differently from a
+   * T12 in a cold garage.
+   */
+  const optimum = tube === 'T5' ? 35 : 25
+  const delta = ambientC - optimum
+  // Asymmetric: cold costs far more than heat does, and the floors are the measured ones — a T8
+  // at -10 °C still makes about a quarter of its output (mostly the argon lines, which is why it
+  // looks pink), and a sealed fitting at 60 °C gives up only about a fifth.
+  const derate =
+    delta >= 0
+      ? Math.max(0.80, 1 - 0.00035 * delta * delta)
+      : Math.max(0.24, 1 - 0.00055 * delta * delta)
+  return Math.max(0, Math.min(1, out * derate))
 }
 /**
  * The 100 Hz ripple in a magnetic ballast's light, as a fraction of full output.

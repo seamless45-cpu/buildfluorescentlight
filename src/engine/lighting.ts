@@ -2,7 +2,7 @@ import * as T from 'three'
 import { length, specs, type Part } from '../game/catalog'
 import type { Ambience } from '../game/audio'
 import { LampSim } from '../game/power'
-import { unitLuminance } from '../game/lampcolor'
+import { lampCct, phosphorSpectrum, unitLuminance } from '../game/lampcolor'
 import { templates } from '../game/world'
 import type { Session } from '../game/session'
 import { beam, suspension, transmission, type LampRig } from './models'
@@ -51,6 +51,8 @@ export class Illumination {
   /** Chromatic adaptation gain, from the colour of the light at the camera. */
   readonly adaptGain = new T.Vector3(1, 1, 1)
   private adaptTint = new T.Vector3(1, 1, 1)
+  /** Cached per-SKU phosphor modulation, so the spectrum is not rebuilt every frame. */
+  private spectra = new Map<string, T.Vector3>()
   /** Sound cues for the player, summed over the lamps nearest the camera. */
   readonly sound: Ambience = {
     hum: 0,
@@ -272,6 +274,29 @@ export class Illumination {
           c.g *= 1 - 0.11 * g.tint
           c.b *= 1 - 0.03 * g.tint
         }
+        /*
+         * Dimming shifts the colour, and it shifts it toward magenta.
+         *
+         * A fluorescent lamp's colour is defined at full output, where the mercury vapour pressure
+         * is highest and the arc is at its most blue-green. Turn it down and the pressure falls,
+         * which costs the green far more than the red: the 546 nm mercury line loses intensity
+         * while the 611 nm phosphor red holds up, so the tube walks off the blackbody locus into
+         * the magenta region. Measured, a lamp dimmed over the usual range drops roughly 465 K in
+         * colour temperature with a visible loss of green.
+         *
+         * This is why a dimmed fluorescent room looks subtly wrong in a way a dimmed incandescent
+         * one never does — skin goes pink rather than orange. Reported separately from the
+         * cold-start tint above because the two have different causes: that one is pressure that
+         * has not come up yet, this one is pressure that has been turned down.
+         */
+        // `run.drive` is the electrical drive as the ballast actually delivers it, so this follows
+        // a dimmer, a weak choke or an undervoltage supply equally.
+        if (!special && run.drive < 0.94) {
+          const d = Math.min(1, (0.94 - run.drive) / 0.8)
+          c.r *= 1 + 0.045 * d
+          c.g *= 1 - 0.085 * d
+          c.b *= 1 + 0.02 * d
+        }
         // A tube that has lost its emitter runs weak and cold at the ends; the arc narrows there.
         // The tint is a material property, so it stays with the glass; but a lamp that is not
         // running gets no emissive light at all. A spent tube must go black, not keep a ghost.
@@ -282,6 +307,35 @@ export class Illumination {
         // The shader draws the arc; the afterglow is passed as the fourth arc channel so a lamp
         // that has just been switched off keeps the phosphor's own fade, then goes fully dark.
         rig.arc.value.set(g.intensity * (special ? 1.56 : 3.7), g.fill, g.swirl, now % 628)
+        /*
+         * The tube's colour: base spectrum per SKU, cached; the ripple's skew applied per lamp.
+         *
+         * The mercury spectrum does not dim uniformly across a mains cycle. The 405 and 436 nm
+         * lines come from the mercury *ion*, whose population collapses as the arc current falls
+         * toward the end of each half-cycle, so they swing almost completely; the 546 nm green and
+         * 611 nm red lines come from neutral excited mercury and the phosphor, and hold on at
+         * roughly -30 % and -70 % of the total swing. Measured per-wavelength modulation at 45 %
+         * overall is about 0 % at 405/436 nm, -30 % at 544 nm, -70 % at 611 nm.
+         *
+         * What survives to the eye is not a shimmer — 100 Hz is far above flicker fusion — but a
+         * few percent of redder *average* light from a choke-ballasted lamp, because red and green
+         * are what is left when the blue is gone. The depth comes from the running gear, so the
+         * shift is zero on electronic gear, where the arc does not ripple at all. It is applied at
+         * copy time rather than baked into the cache: a lamp whose first frame was unlit still
+         * gets the right colour once it strikes.
+         */
+        let base = this.spectra.get(ts.sku)
+        if (!base) {
+          const spec = phosphorSpectrum(ts.phosphor, lampCct[ts.code ?? ''] ?? 4000)
+          base = new T.Vector3(...spec.modulation)
+          this.spectra.set(ts.sku, base)
+        }
+        const swing = Math.min(1, sim.detail.ripple / 0.45)
+        rig.spectrum.value.set(
+          base.x * (1 + 0.035 * swing),
+          base.y,
+          base.z * (1 - 0.06 * swing),
+        )
         rig.end.value.set(g.ends[0], g.ends[1], Math.min(1, lamp.age * lamp.age * 0.94), g.after)
         // Glow mode at a spent cathode. It is drawn only for the ends that have actually lost their
         // emitter, so a worn lamp reads as one or two small orange beads, never as a lit tube.
