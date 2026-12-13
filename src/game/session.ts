@@ -1,7 +1,6 @@
 import {
   ballastAt,
   bySlot,
-  currentSku,
   fit,
   insert,
   judge,
@@ -32,6 +31,7 @@ import {
   route,
   spawn,
   type Link,
+  sanitizeWorld,
   type World,
 } from './world'
 
@@ -64,10 +64,46 @@ function load<T>(key: string, fallback: T): T {
 export const isControl = (e: Part) => ['power', 'switch', 'dimmer'].includes(specs[e.sku].kind)
 export const isPhysical = (h: Hit) => h.object && isNode(specs[h.object.sku])
 
+/**
+ * Turn whatever came out of storage into a world that is safe to solve and draw.
+ *
+ * A missing or unreadable save is simply a new room. Anything else is passed through the same
+ * repair that `openSave` uses, so startup and loading cannot drift apart.
+ */
+function repair(world: World | null | undefined): { world: World; dropped: number; reset: boolean } {
+  if (!world || !Array.isArray(world.objects)) return { world: createWorld(), dropped: 0, reset: true }
+  try {
+    const { world: fixed, dropped } = sanitizeWorld(world)
+    // A world that lost every object is not worth keeping: an empty room with no walls and no
+    // floor is more confusing than a fresh workshop.
+    if (!fixed.objects.length) return { world: createWorld(), dropped, reset: true }
+    return { world: fixed, dropped, reset: false }
+  } catch {
+    return { world: createWorld(), dropped: 0, reset: true }
+  }
+}
+
 export class Session {
   saves = load<SaveIndex[]>('lumen-index', [])
-  w = load<World>(saveKey + load('lumen-current', ''), null!) || createWorld()
-  circuit = solve(this.w)
+  /**
+   * The world the player left behind, repaired before anything reads it.
+   *
+   * This used to be a bare `load(...) || createWorld()`. A save naming a SKU that a later build had
+   * retired then reached `solve()` — which reads `specs[sku].kind` — and threw during the
+   * constructor. The app could not start at all, so the player could not even reach the menu to
+   * choose another world. Sanitising here means a damaged save costs its damaged parts and
+   * nothing else.
+   */
+  w: World
+  /** Set when the saved world had to be repaired on startup, so the player is told why. */
+  repaired: number
+  circuit: ReturnType<typeof solve>
+  constructor() {
+    const loaded = repair(load<World>(saveKey + load('lumen-current', ''), null!))
+    this.w = loaded.world
+    this.repaired = loaded.dropped
+    this.circuit = solve(this.w)
+  }
   settings = { ...defaults, ...load('lumen-settings', {}) }
   panel: Panel = null
   prev: Panel = null
@@ -286,14 +322,11 @@ export class Session {
   }
   loadWorld(world: World) {
     this.save()
-    // A save from before the catalogue was rebranded names parts that no longer exist. Translate
-    // them first, on both the objects and everything fitted inside them, or the circuit cannot be
-    // solved. A part with no real equivalent is left for the world to report as unknown.
-    for (const o of world.objects) {
-      o.sku = currentSku(o.sku)
-      for (const p of o.parts) p.sku = currentSku(p.sku)
-    }
-    for (const p of world.stash) p.sku = currentSku(p.sku)
+    // Same repair as startup: a world can be loaded from disk, from a file, or from a save written
+    // by an older build, and any of those can name a part this build no longer has.
+    const repaired = sanitizeWorld(world)
+    world = repaired.world
+    if (repaired.dropped) this.say(`Repaired ${repaired.dropped} part${repaired.dropped === 1 ? '' : 's'} this build no longer has`)
     this.w = world
     this.history = []
     this.resetTemporary()

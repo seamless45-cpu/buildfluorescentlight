@@ -36,6 +36,17 @@ export default function App() {
     // The service worker waits until after the first frame: its install step fetches the shell
     // and the boot images, and that is the last thing that should compete with shader compiles.
     const stopWorker = registerWorker((apply) => game.offerUpdate(apply))
+    // A world that had to be repaired at startup says so once, after the boot screen has gone.
+    // Without it the player loses parts to a build change and is never told why.
+    const notice = game.repaired
+      ? window.setTimeout(
+          () =>
+            game.say(
+              `Repaired ${game.repaired} part${game.repaired === 1 ? '' : 's'} this build no longer has`,
+            ),
+          3200,
+        )
+      : 0
     // A saved fullscreen preference is re-applied on the next gesture, not at load: browsers only
     // grant fullscreen from a user gesture, so a request at startup is refused without a word. The
     // first pointer or key press anywhere is that gesture; both listeners then come off.
@@ -67,6 +78,7 @@ export default function App() {
         removeEventListener('pointerdown', arm as EventListener, true)
         removeEventListener('keydown', arm as EventListener, true)
       }
+      clearTimeout(notice)
     }
   }, [game])
   return (
