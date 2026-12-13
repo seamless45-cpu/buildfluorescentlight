@@ -30,7 +30,7 @@ import {
   X,
   Zap,
 } from 'lucide-react'
-import { detail, fit, isBuilding, isRoute, shortcuts, specs, title } from '../game/catalog'
+import { ballastAt, bySlot, detail, fit, isBuilding, isRoute, judge, shortcuts, specs, starterAt, title } from '../game/catalog'
 import { isControl, isPhysical, Session } from '../game/session'
 import { Viewer } from './Viewer'
 
@@ -255,7 +255,19 @@ function Aim({ game: g }: Props) {
       g.route.points.length +
       ' placed'
   else if (h && isPhysical(h) && held && isRoute(held)) hint = 'Start at ' + s?.name
-  else if (g.canFit && o && held) hint = fit(o, held).error || `Fit into ${s!.name}`
+  else if (g.canFit && o && held) {
+    // A part that goes in but does not suit the fixture is flagged as a mismatch, not refused.
+    const check = fit(o, held)
+    const verdict = check.error
+      ? undefined
+      : judge(
+          specs[o.sku],
+          ballastAt(o, check.slot) ? specs[ballastAt(o, check.slot)!.sku] : undefined,
+          bySlot(o, 'tube', check.slot) ? specs[bySlot(o, 'tube', check.slot)!.sku] : undefined,
+          starterAt(o, check.slot) ? specs[starterAt(o, check.slot)!.sku] : undefined,
+        )
+    hint = check.error || (verdict && verdict.fit !== 'good' ? `Mismatch / ${verdict.why}` : `Fit into ${s!.name}`)
+  }
   else if (o && s && !g.positioning && isControl(o))
     hint = `${s.name} / ${s.kind === 'dimmer' ? Math.round(o.level * 100) + '%' : o.channels[h!.channel] ? 'On' : 'Off'}`
   else if (!held && s && !isBuilding(s)) hint = s.name

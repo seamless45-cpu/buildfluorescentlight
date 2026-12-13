@@ -45,6 +45,10 @@ export interface Spec {
   internal?: boolean
   cover?: boolean
   note?: string
+  /** What a plain tube needs from a ballast: its arc current band at 4 ft. */
+  current?: number
+  /** Mains current a choke is built for, in the same arbitrary units. */
+  rated?: number
 }
 
 export interface Part {
@@ -64,6 +68,11 @@ export interface Part {
   finish?: string
 }
 
+// Physical constants for the compatibility model. A choke is a series inductor, so its current is
+// roughly supply voltage over impedance; a tube's arc current is what its own impedance settles at.
+export const MAINS = 230
+/** A choke rated at `amps` for a 4 ft lamp, and the DCR that gives it that current. */
+export const chokeOhm = (amps: number) => MAINS / amps
 export const specs: Record<string, Spec> = {}
 function add(
   sku: string,
@@ -200,12 +209,35 @@ ballastTypes.forEach(([name, style, start, lamps, ft, tube, dim], i) => {
   })
 })
 
+/**
+ * Arc current of a tube when it runs on the right gear, in amps. A 4 ft 36 W T8 is about 0.43 A;
+ * shorter lamps run harder, longer ones softer, and the thin T5 is a different animal.
+ */
+export function arcCurrent(s: Spec) {
+  if (!s.tube || !s.ft || !s.watts) return 0.43
+  const base = { T5: 0.17, T8: 0.43, T12: 0.42 }[s.tube]
+  const length = Math.pow(4 / s.ft, 0.55)
+  const power = Math.pow(36 / s.watts, 0.28)
+  return base * length * power
+}
+/** What a ballast will push through a tube it was not built for. */
+export function ballastCurrent(s: Spec) {
+  if (!isBallast(s)) return 0
+  if (s.kind === 'electronic') return s.current ?? (s.watts && s.ft ? arcCurrent({ ...s, tube: s.tube!, ft: s.ft }) : 0.43)
+  return s.rated ?? (s.watts && s.ft ? arcCurrent({ ...s, tube: s.tube!, ft: s.ft }) : 0.43)
+}
+const tag = (s: Spec) => {
+  if (s.kind === 'tube') s.current = +(s.current ?? arcCurrent(s)).toFixed(3)
+  if (isBallast(s)) s.rated = +(s.rated ?? ballastCurrent(s)).toFixed(3)
+  return s
+}
+
 // Other compatible lengths and ratings use the same construction series.
 export function rated(base: Spec, tube: Tube, ft: number) {
   const sku = base.style + ':' + tube + ft
   const watts = profiles[tube][ft]?.[1]
   if (!watts || (tube === base.tube && ft === base.ft)) return base
-  if (!specs[sku]) specs[sku] = { ...base, sku, ft, tube, watts, model: base.model + '-' + tube + '-' + watts }
+  if (!specs[sku]) specs[sku] = tag({ ...base, sku, ft, tube, watts, model: base.model + '-' + tube + '-' + watts })
   return specs[sku]
 }
 export const isBallast = (s: Spec) => s.kind === 'electronic' || s.kind === 'magnetic'
@@ -456,6 +488,7 @@ moreBuilding.forEach(([name, style, size, kind], i) =>
   add(style, kind || 'structure', name, `B-${50 + i}`, style, 50 + i, { size }),
 )
 
+for (const s of Object.values(specs)) tag(s)
 export const catalog = Object.values(specs)
 for (const s of catalog)
   if (isBallast(s) || s.kind === 'fixture') {
@@ -499,11 +532,16 @@ export const ballastAt = (e: Part, n: number) =>
   e.parts.find((p) => isBallast(specs[p.sku]) && (p.slot || 0) <= n && (p.slot || 0) + specs[p.sku].lamps! > n)
 export const starterAt = (e: Part, n: number) => e.parts.find((p) => isStarter(specs[p.sku]) && p.slot === n)
 
+/**
+ * Where a part can go. Only the physically impossible is refused: a tube has to sit in a lamp
+ * holder, a starter in its holder. Ratings, tube series, lengths and starter classes are *not*
+ * checked here. A part that does not suit the fixture is installed and then fails in the circuit,
+ * so mismatches can be tested and stress-tested the way a real bench would.
+ */
 export function fit(e: Part, s: Spec, prefer?: number): { slot: number; error?: string } {
   const f = specs[e.sku],
     fail = (error: string) => ({ slot: -1, error })
   if (f.kind !== 'fixture' || !isInsert(s)) return fail('Requires a fixture')
-  if (s.tube && (f.tube !== s.tube || s.ft !== f.ft)) return fail(`Requires ${f.ft} ft ${f.tube} / ${f.watts} W`)
   const cap =
     s.sku === 'socket'
       ? f.lamps! * 2
@@ -514,32 +552,25 @@ export function fit(e: Part, s: Spec, prefer?: number): { slot: number; error?: 
           : f.lamps!
   const indices = Array.from({ length: cap }, (_, i) => i)
   if (prefer !== undefined && prefer < cap) indices.unshift(prefer)
-  if (isStarter(s) && (s.watts! < f.watts! || s.minW! > f.watts!)) return fail(`Starter must support ${f.watts} W`)
   if (s.sku === 'cover' && !f.cover) return fail('Open housing has no cover rail')
-  if (isBallast(s) && s.lamps! > cap) return fail(`Fits up to ${cap} lamps`)
+  // A multi-lamp ballast only fits where its channels reach; a single-lamp one always fits one.
+  if (isBallast(s) && s.lamps! > f.lamps!) return fail(`This ballast drives ${s.lamps} lamps, the fixture holds ${f.lamps}`)
   let message = 'All matching slots are occupied'
   for (const i of indices) {
     if (isBallast(s)) {
-      if (i + s.lamps! > cap) continue
+      if (i + s.lamps! > f.lamps!) continue
+      // A ballast can share a channel with a starter, as an electronic one would, but not with
+      // another ballast.
       let ok = true
-      for (let k = i; k < i + s.lamps!; k++) {
-        if (ballastAt(e, k)) ok = false
-        if (!usesStarter(s) && (starterAt(e, k) || bySlot(e, 'base', k))) {
-          ok = false
-          message = 'Remove the starter and holder first'
-        }
-      }
+      for (let k = i; k < i + s.lamps!; k++) if (ballastAt(e, k)) ok = false
       if (ok) return { slot: i }
     } else if (isStarter(s) || s.sku === 'base') {
-      const b = ballastAt(e, i)
-      if (!b || !usesStarter(specs[b.sku])) {
-        message = 'Requires a preheat magnetic ballast'
-        continue
-      }
+      // Starters go in the holders that are there. Any class, any rating.
       if (s.sku === 'base' && !bySlot(e, 'base', i)) return { slot: i }
       if (isStarter(s) && !starterAt(e, i)) {
-        if (bySlot(e, 'base', i)) return { slot: i }
-        message = 'Fit a starter holder first'
+        // Any holder takes any starter. Without a holder it is still installed, and the circuit
+        // reports the open contact.
+        return { slot: i }
       }
     } else if (s.kind === 'tube') {
       if (!bySlot(e, 'socket', 2 * i) || !bySlot(e, 'socket', 2 * i + 1)) {
@@ -558,4 +589,61 @@ export function insert(e: Part, p: Part, slot: number) {
   // Preheat trays include replaceable, empty sockets, never an installed starter.
   if (usesStarter(s))
     for (let i = slot; i < slot + s.lamps!; i++) if (!bySlot(e, 'base', i)) e.parts.push(part('base', i))
+}
+
+/**
+ * What happens when a part is installed in a fixture, whatever its ratings say. Nothing is refused:
+ * a mismatched tube, a starter of the wrong voltage class or a choke built for another lamp all go
+ * in, and the circuit model reports what that does. This is the stress-test path.
+ */
+export type Install = 'good' | 'weak' | 'overdrive' | 'flash' | 'cold' | 'underheat'
+export interface Verdict {
+  fit: Install
+  /** Multiplier applied to the arc the gear can sustain. */
+  drive: number
+  /** How hard the electrodes are being worked, 0 for gentle, 1 for melting. */
+  heat: number
+  /** Will the arc start at all on a cold night? */
+  strike: boolean
+  /** Plain-language diagnosis for the panel. */
+  why: string
+}
+export function judge(fixture: Spec, gear: Spec | undefined, tube: Spec | undefined, starter: Spec | undefined): Verdict {
+  const need = tube?.current ?? arcCurrent(fixture.tube ? { ...fixture } : { ...fixture, tube: fixture.tube!, ft: fixture.ft! })
+  const supply = gear ? ballastCurrent(gear) : need
+  const ratio = supply / need
+  const preheat = gear ? usesStarter(gear) : false
+  const starterW = starter?.watts ?? fixture.watts ?? 36
+  const starterMin = starter?.minW ?? 0
+  const tubeW = tube?.watts ?? fixture.watts ?? 36
+  const electrode = preheat ? Math.min(1, Math.max(0, ratio)) : 0.9
+  let fit: Install = 'good',
+    why = 'Within ratings',
+    lamp = false
+  if (ratio < 0.72) {
+    fit = 'weak'
+    why = `Choke pushes ${(supply * 1000).toFixed(0)} mA, tube needs ${(need * 1000).toFixed(0)} mA`
+  } else if (ratio > 1.35) {
+    fit = 'overdrive'
+    why = `Tube is being driven at ${Math.round(ratio * 100)}% of its rating`
+  }
+  // The wrong lamp for the channel is a real mismatch, not a note: it lights unevenly and the
+  // holders and reflector no longer line up with the arc.
+  if (tube && fixture.tube && tube.tube !== fixture.tube) {
+    lamp = true
+    why = `${tube.tube} tube in a ${fixture.tube} fitting`
+  } else if (tube && fixture.ft && tube.ft !== fixture.ft) {
+    lamp = true
+    why = `${tube.ft} ft tube in a ${fixture.ft} ft channel`
+  }
+  if (preheat && starter && (starterW < tubeW * 0.6 || starterMin > tubeW * 1.25)) {
+    // A starter's bimetal is heated by the lamp current; the far ends of the range will not close.
+    fit = 'cold'
+    why = `Starter is rated ${starter.minW}-${starter.watts} W, this tube is ${tubeW} W`
+  }
+  if (!preheat && starter) why = 'Starter has no circuit to interrupt on this gear'
+  // The wrong lamp is the more useful message, and it outranks a supply mismatch.
+  if (lamp) fit = fit === 'cold' ? 'cold' : 'underheat'
+  const heat = Math.min(1, Math.max(0, (ratio - 0.9) * 1.6)) * electrode
+  return { fit, drive: Math.min(1.6, Math.max(0.25, ratio)), heat, strike: fit !== 'cold' && (!preheat || !!starter), why }
 }

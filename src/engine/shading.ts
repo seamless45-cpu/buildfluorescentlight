@@ -77,9 +77,14 @@ export function linkProbes(root: T.Object3D) {
   })
 }
 
+// Sputtering. Real cathodes lose their emitter over life: the coating boils off the coil, a dark
+// band of metal deposits on the glass opposite each electrode, the wire thins and eventually a hot
+// spot glows through it. uEnd carries the depth of the dark deposit and the hotspot brightness; a
+// slow per-lamp wobble keeps the pattern asymmetric between the two ends, as it is on a real tube.
 // One material per lamp. The discharge is drawn along the glass in the shader:
 // uArc = phosphor output, lit fraction (grows from both electrodes), striation depth, time.
-// uEnd = cathode glow at either end, end blackening from sputtered emitter, unused.
+// uEnd = cathode glow at either end, end blackening from sputtered emitter, hotspot from a worn
+// cathode whose emitter has been blasted off the coil, unused.
 export function tubeMaterial(base: T.MeshStandardMaterial) {
   const material = base.clone()
   material.userData = { temporary: true, probes: true }
@@ -99,7 +104,14 @@ export function tubeMaterial(base: T.MeshStandardMaterial) {
           '#include <color_fragment>',
           `#include <color_fragment>
           float nearEnd = min(vAlong, 1. - vAlong);
-          diffuseColor.rgb *= 1. - .9 * uEnd.z * smoothstep(.11, .0, nearEnd);`,
+          // Sputtered material sits in a band around each electrode, densest at the coil and
+          // fading into the clean glass. The two ends age at different rates.
+          float ringA = 1. - smoothstep(.0, .10 + .05 * uEnd.z, vAlong);
+          float ringB = 1. - smoothstep(.0, .10 + .05 * uEnd.z, 1. - vAlong);
+          float soot = ringA * (.55 + .45 * sin(vAlong * 61.)) + ringB * (.55 + .45 * sin(vAlong * 47. + 2.1));
+          // Where the phosphor has been knocked off, the glass reads grey-brown, not white.
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.33, .30, .27), clamp(uEnd.z * 1.2 * soot, 0., .82));
+          diffuseColor.rgb *= 1. - .42 * uEnd.z * smoothstep(.16, .0, nearEnd);`,
         )
         .replace(
           '#include <emissivemap_fragment>',
@@ -109,8 +121,15 @@ export function tubeMaterial(base: T.MeshStandardMaterial) {
             float waves = sin(vAlong * 46. - uArc.w * 5.3) * sin(vAlong * 17. + uArc.w * 2.9);
             float bands = 1. + uArc.z * (waves * .55 + .25 * sin(vAlong * 150. + uArc.w * 21.));
             float shade = (1. - uEnd.z * smoothstep(.13, .0, nearEnd)) * (.7 + .3 * smoothstep(.0, .03, nearEnd));
+            // Emitter lost from the coil shows as a colder, bluer patch at the very end of the arc.
+            float worn = smoothstep(.55, 1., uEnd.z);
+            vec3 arcColor = mix(vec3(1.), vec3(.82, .9, 1.0), worn * .7);
             vec3 cathode = vec3(1., .31, .09) * (smoothstep(.075, .0, vAlong) * uEnd.x + smoothstep(.925, 1., vAlong) * uEnd.y);
-            totalEmissiveRadiance = totalEmissiveRadiance * uArc.x * lit * max(bands, 0.) * shade + cathode * 1.7;
+            // A hot spot burns through the thinned coil near the end once the emitter is mostly gone.
+            float spot = smoothstep(.035, .0, abs(vAlong - (.021 + .012 * sin(uArc.w * .7)))) * smoothstep(.78, 1., uEnd.z)
+                       + smoothstep(.035, .0, abs(1. - vAlong - (.024 + .01 * cos(uArc.w * .5)))) * smoothstep(.85, 1., uEnd.z);
+            totalEmissiveRadiance = totalEmissiveRadiance * uArc.x * lit * max(bands, 0.) * shade * arcColor
+                                    + cathode * 1.7 + vec3(1., .62, .34) * spot * 2.2;
           }`,
         )
   }

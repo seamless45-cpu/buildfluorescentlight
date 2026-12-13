@@ -20,7 +20,6 @@ import {
   sticker,
   surface,
   text,
-  texture,
 } from './solids'
 import { furnish } from './furniture'
 
@@ -384,17 +383,103 @@ export function building(e: Part) {
   batch(g)
   return g
 }
+/**
+ * The yard beyond the workshop. It used to be a photograph of a warehouse pasted on a cylinder,
+ * which never matched the building's own walls or the sun. This is geometry: a sky dome with a real
+ * gradient, a low industrial skyline around the horizon and a ground plane that meets the walls.
+ * `day` moves the sun and the dome's colours between a bright afternoon and a dark yard.
+ */
 export function outside() {
   const g = group()
-  const sky = new T.MeshBasicMaterial({ map: texture('yard', 4, 1), side: T.BackSide, fog: false })
-  const wall = new T.Mesh(new T.CylinderGeometry(55, 55, 48, 64, 1, true), sky)
-  wall.scale.x = -1
-  wall.position.y = 13
-  g.add(wall)
-  const ground = plane(g, surface('cement', 18, 18, '#9f9e93'), 0, -0.18, 0, 100, 100)
+  // Sky dome: a vertex gradient rather than a bitmap, so it responds to the sun and the exposure.
+  const sky = new T.MeshBasicMaterial({ vertexColors: true, side: T.BackSide, fog: false, depthWrite: false })
+  const dome = new T.SphereGeometry(70, 32, 20)
+  const position = dome.getAttribute('position')
+  const colors = new Float32Array(position.count * 3)
+  const zenith = new T.Color('#4d80ae'),
+    horizon = new T.Color('#dbe6ea')
+  for (let i = 0; i < position.count; i++) {
+    const y = position.getY(i) / 70
+    const k = Math.max(0, Math.min(1, (y + 0.05) / 0.75))
+    const c = horizon.clone().lerp(zenith, Math.pow(k, 0.75))
+    colors[i * 3] = c.r
+    colors[i * 3 + 1] = c.g
+    colors[i * 3 + 2] = c.b
+  }
+  dome.setAttribute('color', new T.BufferAttribute(colors, 3))
+  const shell = new T.Mesh(dome, sky)
+  shell.userData.skyShade = true
+  g.add(shell)
+  // Sun disc and glow, placed where the directional light comes from.
+  const sun = new T.Mesh(
+    new T.CircleGeometry(2.6, 32),
+    new T.MeshBasicMaterial({ color: '#fff4d8', transparent: true, opacity: 0.9, fog: false, depthWrite: false }),
+  )
+  sun.position.set(-47, 22, -25).multiplyScalar(1.18)
+  sun.lookAt(0, 0, 0)
+  sun.userData.sun = true
+  g.add(sun)
+  const halo = new T.Mesh(
+    new T.CircleGeometry(9, 32),
+    new T.MeshBasicMaterial({ color: '#ffe6b0', transparent: true, opacity: 0.18, fog: false, depthWrite: false }),
+  )
+  halo.position.copy(sun.position)
+  halo.lookAt(0, 0, 0)
+  halo.userData.sun = true
+  g.add(halo)
+  // A low ring of industrial buildings, silos and trees beyond the yard fence.
+  const far = group(g)
+  // Distant, so they read as haze-lit blocks. Lit materials, so the yard goes dark at night while
+  // their windows are what you actually see from inside.
+  const haze = (color: string) => new T.MeshLambertMaterial({ color, emissive: color, emissiveIntensity: 0.18 })
+  const tone = [haze('#c9c7bb'), haze('#b7ac9f'), haze('#c2c8c6'), haze('#a9b0ae')]
+  // Lit windows in the distance: they stay readable in the dark.
+  const windows = new T.MeshBasicMaterial({ color: '#8fb4c9', transparent: true, opacity: 0.62, fog: false })
+  let a = 0.15
+  const lid = haze('#d7d5c8')
+  while (a < Math.PI * 1.9) {
+    const radius = 46 + ((a * 7.3) % 7)
+    const w = 10 + ((a * 13) % 13)
+    const h = 4 + ((a * 5.1) % 7)
+    const d = 5 + ((a * 3.7) % 6)
+    const unit = group(far)
+    unit.position.set(Math.cos(a) * radius, 0, Math.sin(a) * radius)
+    unit.rotation.y = -a + Math.PI / 2
+    box(unit, tone[Math.floor(a * 3) % 3], 0, h / 2, 0, w, h, d)
+    box(unit, lid, 0, h + 0.06, 0, w + 0.5, 0.12, d + 0.5)
+    // Rooftop plant and windows give the silhouettes some scale.
+    if ((a * 10) % 3 < 1.4) box(unit, lid, w * 0.22, h + 0.9, 0, 1.6, 1.2, 1.8)
+    const shade = windows
+    for (let i = 0; i < Math.floor(w / 2.4); i++)
+      plane(unit, shade, -w / 2 + 1.4 + i * 2.4, h * 0.62, d / 2 + 0.01, 1.2, 0.7)
+    a += 0.14 + (a % 4) * 0.02
+  }
+  // A few trees and a bulk silo to break the roofline.
+  for (const [x, z, s2] of [[-38, 22, 3.2], [-33, 30, 2.6], [30, 26, 3.6], [41, -8, 2.8], [-12, 42, 3]]) {
+    const trunk = group(far)
+    trunk.position.set(x, 0, z)
+    cyl(trunk, haze('#6b5b48'), 0, s2 * 0.55, 0, 0.22, s2 * 1.1, 'y', 7)
+    cyl(trunk, haze('#6f8060'), 0, s2 * 1.5, 0, s2 * 0.75, s2 * 1.3, 'y', 9)
+  }
+  for (const [x, z, h, r] of [[36, 34, 13, 2.4], [-42, -30, 10, 2.1]]) {
+    const silo = group(far)
+    silo.position.set(x, 0, z)
+    cyl(silo, haze('#cfccbe'), 0, h / 2, 0, r, h, 'y', 18)
+    cyl(silo, haze('#b8b5a6'), 0, h + 0.4, 0, r * 1.02, 0.8, 'y', 18)
+  }
+  // Ground that continues past the walls to meet the skyline.
+  const ground = plane(g, surface('cement', 18, 18, '#9f9e93'), 0, -0.18, 0, 120, 120)
   ground.rotation.x = -quarter
+  // The dome and the distant yard sit outside the sun's shadow frustum: keeping them out of the
+  // shadow pass saves work on every frame where the shadow map is rebuilt.
+  g.traverse((o) => {
+    if (o instanceof T.Mesh) o.castShadow = false
+  })
   g.userData.sky = sky
   g.userData.ground = ground
+  g.userData.sun = sun
+  g.userData.halo = halo
+  g.userData.shell = shell
   return g
 }
 export function dust() {

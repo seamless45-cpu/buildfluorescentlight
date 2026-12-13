@@ -106,7 +106,7 @@ function LinkDetails({ game: g, l, nodes }: { game: Session; l: Link; nodes: Par
     Object.assign(l, { a, ac: Number(ac), b, bc: Number(bc) })
     if (!connected) g.w.links.push(l)
     g.selectedLink = undefined
-    g.sound()
+    g.connect()
     g.changed()
     g.say('Connection saved')
   }

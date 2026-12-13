@@ -1,4 +1,4 @@
-import { ballastAt, bySlot, specs, starterAt, usesStarter, type Part } from './catalog'
+import { ballastAt, bySlot, judge, specs, starterAt, usesStarter, type Install, type Part } from './catalog'
 import type { World } from './world'
 
 export interface Feed {
@@ -12,6 +12,12 @@ export interface Run {
   starter?: Part
   issue: string
   drive: number
+  /** How well the installed gear suits the lamp. */
+  fit?: Install
+  /** How hard the electrodes are being worked, 0 for gentle, 1 for melting. */
+  heat?: number
+  /** Why the gear does not suit the lamp, when it does not. */
+  why?: string
 }
 export interface Circuit {
   feeds: Map<string, Feed>
@@ -94,7 +100,23 @@ export function solve(w: World): Circuit {
       else if (!feed) issue = 'No power'
       else if (feed.dimmed && !specs[gear.sku].dim) issue = 'Ballast not dimmable'
       if (issue && !faults.has(e.id)) faults.set(e.id, issue)
-      units.push({ lamp, gear, starter, issue, drive: !issue && feed ? feed.power : 0 })
+      // A lamp in a mismatched fixture still runs, at whatever the gear can actually do to it.
+      const verdict = lamp && gear ? judge(s, specs[gear.sku], specs[lamp.sku], starter ? specs[starter.sku] : undefined) : undefined
+      if (!issue && verdict && !verdict.strike) issue = verdict.fit === 'cold' ? 'Starter will not strike' : 'No striking circuit'
+      // A lamp of the wrong type or length is not a supply mismatch: it still lights, just badly.
+      const shape = verdict?.fit === 'underheat' ? 0.82 : 1
+      const mismatched = !!verdict && verdict.fit !== 'good' && verdict.fit !== 'underheat' && !issue
+      units.push({
+        lamp,
+        gear,
+        starter,
+        issue,
+        // The drive is the supply, shaped by the mismatch: a weak choke cannot sustain a full arc.
+        drive: !issue && feed ? feed.power * shape * (mismatched ? Math.min(1.35, verdict.drive) : 1) : 0,
+        fit: verdict?.fit,
+        heat: verdict?.heat ?? 0,
+        why: verdict && verdict.fit !== 'good' ? verdict.why : undefined,
+      })
     }
     runs.set(e.id, units)
   }
@@ -141,8 +163,13 @@ export class LampSim {
   tries = 0
   /** True while the lamp needs full-rate animation. */
   busy = false
+  /** Set while the arc is establishing, so the strike sound fires once. */
+  strike = 0
+  /** Set while a strike has failed, so the flash sound fires once. */
+  fail = 0
   readonly out: Glow = { intensity: 0, fill: 0, swirl: 0, ends: [0, 0], starter: 0, tint: 1, click: false }
-  private fill = 0
+  /** Lit fraction used by the last step, for sound and tests. */
+  fill = 0
   private clock = 0
   private seed: number
   private side: number

@@ -105,30 +105,56 @@ test('Every housing ships without gear and accepts independently fitted compatib
   for (const rows of c.runs.values()) assert.ok(rows.every((r) => r.drive === 1))
 })
 
-test('Only magnetic preheat accepts a starter, including when internal sockets change', () => {
-  for (const s of catalog.filter(isBallast)) {
-    const f = part('factory')
-    put(f, rated(s, 'T5', 4).sku)
-    assert.equal(fit(f, specs.st0).error === undefined, usesStarter(s), s.sku)
-  }
-  const f = part('single')
-  assert.ok(fit(f, specs['T8-5-0-0']).error)
-  assert.ok(fit(f, specs['T5-4-0-0']).error)
-  assert.ok(fit(f, specs.ed).error)
-  assert.ok(fit(f, specs.st0).error)
-  const gear = put(f, 'choke')
-  assert.ok(fit(f, specs.st1).error)
-  assert.ok(fit(f, specs.st10).error, 'a 70-125 W starter does not suit a 36 W lamp')
-  put(f, 'st0')
-  detachPart(f, gear)
-  assert.ok(fit(f, specs.es).error)
+test('Nothing is refused, and mismatches are reported instead of blocked', () => {
+  // Any starter goes in any holder, any ballast in any channel, any tube in any holder.
+  const f = part('twin')
+  assert.equal(fit(f, specs['T8-5-0-0']).error, undefined, 'a 5 ft tube can be forced into a 4 ft channel')
+  assert.equal(fit(f, specs.ed).error, undefined, 'an emergency ballast is not refused')
+  assert.equal(fit(f, specs.st0).error, undefined, 'a starter holder is fitted with the ballast')
+  put(f, 'choke')
+  assert.equal(fit(f, specs.st1).error, undefined, 'a different starter class still goes in')
+  put(f, 'st1')
   detachPart(f, starterAt(f, 0)!)
-  detachPart(
-    f,
-    f.parts.find((p) => p.sku === 'base')!,
-  )
-  put(f, 'es')
-  assert.ok(fit(f, specs.st0).error)
+  assert.equal(fit(f, specs.st10).error, undefined, 'an oversized starter still goes in')
+  // Two lamps in the fixture and a single-lamp choke for each: that is the only metal limit left.
+  assert.ok(fit(f, specs.e6).error, 'a six-lamp ballast cannot fit a two-lamp housing')
+  // The physical limits that remain are about metal, not ratings.
+  const g = part('single')
+  // A starter with no holder still goes in; the circuit model reports the missing holder.
+  assert.equal(fit(g, specs.es).error, undefined)
+  const open = part('strip')
+  assert.ok(fit(open, specs.cover).error, 'an open housing has no cover rail')
+})
+
+test('A mismatched tube runs, badly, and the circuit says why', () => {
+  const w = createWorld('empty'),
+    src = part('power'),
+    f = part('single')
+  w.objects.push(src, f)
+  put(f, 'choke')
+  put(f, 'st0')
+  // An 8 ft tube in a 4 ft channel: it goes in, it lights, and the mismatch is named.
+  put(f, 'T8-8-0-0')
+  link(w, src, f)
+  const run = solve(w).runs.get(f.id)![0]
+  assert.equal(run.issue, '')
+  assert.ok(run.drive > 0, 'it still lights')
+  assert.equal(run.fit, 'underheat', 'and it is flagged')
+  assert.match(run.why ?? '', /8 ft tube in a 4 ft channel/, 'with a plain-language reason')
+  assert.ok(run.heat !== undefined && run.heat >= 0, 'electrode heat is reported')
+})
+
+test('A starter of the wrong class keeps the lamp from striking', () => {
+  const w = createWorld('empty'),
+    src = part('power'),
+    f = part('single')
+  w.objects.push(src, f)
+  put(f, 'choke')
+  put(f, 'st10') // 70-125 W starter on a 36 W lamp
+  put(f, 'T8-4-0-0')
+  link(w, src, f)
+  const run = solve(w).runs.get(f.id)![0]
+  assert.equal(run.issue, 'Starter will not strike')
 })
 
 test('Independent switch channels, dimmer incompatibility and faults gate the supply', () => {

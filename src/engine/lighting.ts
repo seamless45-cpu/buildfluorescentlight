@@ -1,5 +1,6 @@
 import * as T from 'three'
 import { length, specs, type Part } from '../game/catalog'
+import type { Ambience } from '../game/audio'
 import { LampSim } from '../game/power'
 import { templates } from '../game/world'
 import type { Session } from '../game/session'
@@ -46,8 +47,18 @@ export class Illumination {
   drift = false
   /** Eye adaptation, applied as tone-mapping exposure. */
   exposure = 1
-  hum = 0
-  clicks = 0
+  /** Sound cues for the player, summed over the lamps nearest the camera. */
+  readonly sound: Ambience = {
+    hum: 0,
+    choke: 0,
+    click: 0,
+    glow: 0,
+    spark: 0,
+    strike: 0,
+    fail: 0,
+    flicker: 0,
+    electronic: false,
+  }
   private keyLight?: T.SpotLight
   private sims = new Map<string, LampSim>()
   private live = new Set<string>()
@@ -172,9 +183,10 @@ export class Illumination {
       reduced = game.settings.flash,
       speed = game.settings.speed
     let busy = false,
-      drift = false,
-      hum = 0,
-      clicks = 0
+      drift = false
+    const sound = this.sound
+    sound.hum = sound.choke = sound.click = sound.glow = sound.spark = sound.strike = sound.fail = sound.flicker = 0
+    sound.electronic = false
     let stamp = (day ? 'd' : 'n') + w.id + ':' + game.revision + ';'
     for (const l of this.lamps) {
       l.color.setRGB(0, 0, 0)
@@ -211,7 +223,10 @@ export class Illumination {
           c.g *= 1 - 0.11 * g.tint
           c.b *= 1 - 0.03 * g.tint
         }
-        rig.lamp.emissive.copy(c)
+        // A tube that has lost its emitter runs weak and cold at the ends; the arc narrows there.
+        const spent = Math.max(0, (lamp.age - 0.45) / 0.55)
+        rig.lamp.emissive.copy(c).multiplyScalar(1 - 0.25 * spent)
+        rig.lamp.emissive.b += 0.05 * spent
         rig.arc.value.set(g.intensity * (special ? 1.56 : 3.7), g.fill, g.swirl, now % 628)
         rig.end.value.set(g.ends[0], g.ends[1], Math.min(1, lamp.age * lamp.age * 0.94), 0)
         if (rig.starter) rig.starter.opacity = g.starter * (0.62 + 0.38 * Math.sin(now * 83 + rig.index * 2))
@@ -225,9 +240,34 @@ export class Illumination {
 
         if (sim.busy) busy = true
         if (g.swirl > 0.03 && near < 400) drift = true
-        if (g.click && near < 120) clicks += 1 / (1 + near * 0.12)
-        if (run.drive && run.gear && specs[run.gear.sku].kind === 'magnetic')
-          hum += (1 + 2 * run.gear.age) / (1.5 + near)
+        // Sound is mixed by distance, but only from lamps the player could actually hear.
+        if (near < 260) {
+          const close = 1 / (1.6 + near * 0.35)
+          const gear = run.gear ? specs[run.gear.sku] : undefined
+          if (run.drive && gear) {
+            const worn = 1 + 2 * (run.gear!.age || 0)
+            if (gear.kind === 'magnetic') sound.choke += close * worn * (1 + (g.swirl > 0.05 ? 0.4 : 0))
+            else {
+              sound.hum += close * worn
+              sound.electronic = true
+            }
+          }
+          if (g.click) sound.click += 1 / (1 + near * 0.08)
+          sound.glow += g.starter * close * 0.8
+          if (g.swirl > 0.05) sound.spark += g.swirl * close
+          // The moment the arc reaches full length is the strike; a flash is a failed one.
+          if (sim.phase === 'spread' && sim.fill > 0.7 && sim.strike === 0) {
+            sim.strike = 1
+            sound.strike += close * 1.4
+          }
+          if (sim.phase === 'flash' && sim.fail === 0) {
+            sim.fail = 1
+            sound.fail += close
+          }
+          if (sim.phase !== 'spread' && sim.phase !== 'glow') sim.strike = 0
+          if (sim.phase !== 'flash') sim.fail = 0
+          if (lamp.age > 0.8 && sim.phase === 'run') sound.flicker += close * (lamp.age - 0.8) * 5
+        }
         if (run.drive && speed > 0) {
           const hours = (dt * speed) / 3600,
             alive = lamp.age < 1
@@ -260,8 +300,6 @@ export class Illumination {
     else this.exposure += (target - this.exposure) * (1 - Math.exp(-dt * (target < this.exposure ? 3 : 1.1)))
     this.busy = busy || Math.abs(target - this.exposure) > 0.02
     this.drift = drift
-    this.hum = hum
-    this.clicks = clicks
 
     const closest = this.lamps.filter((l) => l.power > 0).sort((a, b) => b.score - a.score)
     const spot = this.keyLight,

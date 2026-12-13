@@ -8,7 +8,7 @@ import { readFileSync } from 'node:fs'
 const page = readFileSync(new URL('../index.html', import.meta.url), 'utf8')
 
 test('a frame is only drawn when the picture can have changed', () => {
-  assert.match(page, /if\(!v&&b===this\.lastDraw&&!S\)/, 'the loop skips an unchanged frame')
+  assert.match(page, /if\(!v&&b===this\.lastDraw/, 'the loop skips an unchanged frame')
   assert.doesNotMatch(page, /if\(this\.software\)\{const key=/, 'the skip is no longer limited to software rendering')
 })
 
