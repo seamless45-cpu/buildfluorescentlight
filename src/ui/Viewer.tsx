@@ -31,7 +31,32 @@ type Props = {
   onZoom?: (n: number) => void
   onPick?: (part: Part) => void
 }
-const thumbs = new Map<string, string>()
+
+// Encoding a WebP thumbnail synchronously stalls the whole interface for seconds on the first open.
+// The generated still frame is kept as a picture element instead, ready for the next mount.
+const stills = new Map<string, HTMLCanvasElement>()
+function freeze(cv: HTMLCanvasElement) {
+  const copy = document.createElement('canvas')
+  copy.width = cv.width
+  copy.height = cv.height
+  copy.getContext('2d')!.drawImage(cv, 0, 0)
+  return copy
+}
+function StillImage({ canvas, className, label }: { canvas: HTMLCanvasElement; className: string; label: string }) {
+  const host = useRef<HTMLSpanElement>(null)
+  useEffect(() => {
+    const node = canvas.cloneNode() as HTMLCanvasElement
+    node.width = canvas.width
+    node.height = canvas.height
+    node.getContext('2d')!.drawImage(canvas, 0, 0)
+    node.className = className
+    node.setAttribute('role', 'img')
+    node.setAttribute('aria-label', label)
+    host.current?.replaceChildren(node)
+    return () => node.remove()
+  }, [canvas, className, label])
+  return <span ref={host} className="contents" />
+}
 export function Viewer({ object, mode = 'assembled', zoom = 1, className = '', small, carry, onZoom, onPick }: Props) {
   const canvas = useRef<HTMLCanvasElement>(null)
   const [inView, visible] = useState(!small)
@@ -39,7 +64,8 @@ export function Viewer({ object, mode = 'assembled', zoom = 1, className = '', s
   state.current = { zoom, onPick, onZoom }
   const paint = useRef<() => void>(() => {})
   const cacheId = object.sku + object.parts.map((p) => p.sku).join('-') + Math.round(object.age * 20)
-  const initial = useRef(small ? thumbs.get(cacheId) : null)
+
+  const [still] = useState(() => (small ? stills.get(cacheId) : undefined))
   useEffect(() => {
     if (!small || !canvas.current) return
     const io = new IntersectionObserver(([e]) => {
@@ -88,7 +114,7 @@ export function Viewer({ object, mode = 'assembled', zoom = 1, className = '', s
       rig.removeFromParent()
       ctx.clearRect(0, 0, width, height)
       ctx.drawImage(studio.domElement, 0, 0)
-      if (small && !thumbs.has(cacheId)) thumbs.set(cacheId, cv.toDataURL('image/webp'))
+      if (small && !stills.has(cacheId)) stills.set(cacheId, freeze(cv))
     }
     const start = () => {
       if (!active) return
@@ -183,8 +209,8 @@ export function Viewer({ object, mode = 'assembled', zoom = 1, className = '', s
   useEffect(() => {
     paint.current()
   }, [zoom])
-  return initial.current ? (
-    <img draggable={false} alt="" className={className} src={initial.current} />
+  return still ? (
+    <StillImage canvas={still} className={className} label={specs[object.sku].name} />
   ) : (
     <canvas
       ref={canvas}

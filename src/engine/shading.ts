@@ -11,8 +11,11 @@ export const irradiance = new T.Data3DTexture(volumeData, nx, ny, nz)
 irradiance.magFilter = irradiance.minFilter = T.LinearFilter
 irradiance.needsUpdate = true
 export const volumeScale = new T.Vector3(1 / 32, 1 / 9, 1 / 32)
-export const tubeAxes = Array.from({ length: 6 }, () => new T.Vector3(1, 0, 0))
-export const directions = Array.from({ length: 6 }, () => new T.Vector4(0, -1, 0, 0))
+// Filled per lamp: axis of the tube in view space and the direction it throws its light.
+export const tubeAxes = Array.from({ length: 8 }, () => new T.Vector3(1, 0, 0))
+export const directions = Array.from({ length: 8 }, () => new T.Vector4(0, -1, 0, 0))
+// Kept in step with the light budget: a shorter loop is a cheaper fragment shader.
+export const lightBudget = { count: 6 }
 
 // Filmic shoulder: linear through the mid-tones, then a soft roll-off instead of clipping.
 // Used by both the direct path and the post-processed path so exposure stays consistent.
@@ -31,11 +34,11 @@ const areaLights = T.ShaderChunk.lights_fragment_begin.replace(
   pointLight.position = closestEmitter(pointLight.position, geometryPosition, tubeAxes[ i ]);
   pointLight.color *= distribution(geometryPosition-pointLight.position, tubeDirections[ i ]);`,
 )
-const areaUniforms = `
+const areaUniforms = (n: number) => `
 uniform highp sampler3D lightGrid;
 uniform vec3 gridScale;
-uniform vec3 tubeAxes[6];
-uniform vec4 tubeDirections[6];
+uniform vec3 tubeAxes[${n}];
+uniform vec4 tubeDirections[${n}];
 vec3 closestEmitter(vec3 center, vec3 p, vec3 axis){
   return center+axis*clamp(dot(p-center,axis)/max(dot(axis,axis),.001),-1.,1.);
 }
@@ -52,7 +55,7 @@ function inject(shader: Shader) {
   shader.uniforms.tubeAxes = { value: tubeAxes }
   shader.uniforms.tubeDirections = { value: directions }
   shader.fragmentShader =
-    areaUniforms +
+    areaUniforms(lightBudget.count) +
     shader.fragmentShader.replace('#include <lights_fragment_begin>', areaLights).replace(
       '#include <lights_fragment_maps>',
       `#include <lights_fragment_maps>
