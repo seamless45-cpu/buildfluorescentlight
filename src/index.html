@@ -10,7 +10,88 @@
   </head>
   <body>
     <noscript>Enable JavaScript to open the Lumen lighting simulator.</noscript>
-    <div id="root"></div>
+    <!-- Paint the boot panel before the bundle runs. A white flash between the page and the app is
+         the first frame the player sees, and it should be the same black as the boot screen. -->
+    <div id="root">
+      <div class="preboot">
+        <div class="preboot-brand">
+          <svg viewBox="0 0 41 30" aria-hidden="true">
+            <path d="M11 1h8L8 29H0zm11 0h8L19 29h-8zm11 0h8L30 29h-8z" fill="currentColor" />
+          </svg>
+          <span>LUMEN</span>
+        </div>
+        <div class="preboot-bar"><span></span></div>
+      </div>
+    </div>
+    <style>
+      html,
+      body {
+        margin: 0;
+        background: #05070a;
+      }
+      .preboot {
+        position: fixed;
+        inset: 0;
+        display: grid;
+        place-content: center;
+        gap: 26px;
+        background: #05070a;
+        color: #bbff69;
+        font: 500 13px/1 system-ui, sans-serif;
+        letter-spacing: 0.32em;
+        z-index: 40;
+        animation: preboot-in 0.5s ease-out;
+      }
+      .preboot-brand {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        font-weight: 900;
+        font-size: 26px;
+        letter-spacing: 0.08em;
+      }
+      .preboot-brand svg {
+        height: 26px;
+        transform: skew(9deg);
+      }
+      .preboot-brand span {
+        transform: skew(-9deg) scaleX(1.06);
+        transform-origin: left;
+      }
+      .preboot-bar {
+        height: 2px;
+        width: 168px;
+        background: #ffffff1a;
+        overflow: hidden;
+      }
+      .preboot-bar span {
+        display: block;
+        height: 100%;
+        width: 30%;
+        background: currentColor;
+        animation: preboot-run 1.15s cubic-bezier(0.5, 0, 0.4, 1) infinite;
+      }
+      @keyframes preboot-in {
+        from {
+          opacity: 0;
+        }
+      }
+      @keyframes preboot-run {
+        from {
+          transform: translateX(-100%);
+        }
+        to {
+          transform: translateX(340%);
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .preboot-bar span {
+          animation: none;
+          width: 100%;
+          opacity: 0.35;
+        }
+      }
+    </style>
     <script type="module" src="./main.tsx"></script>
   </body>
 </html>

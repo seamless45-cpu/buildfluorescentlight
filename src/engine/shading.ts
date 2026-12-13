@@ -3,9 +3,14 @@ import * as T from 'three'
 type Shader = Parameters<T.Material['onBeforeCompile']>[0]
 
 // Shared one-bounce irradiance volume sampled by every lit surface.
-export const nx = 34,
-  ny = 13,
-  nz = 34
+//
+// This is a *diffuse* one-bounce term with no shadowing in it, so it is smooth by nature and is
+// read back with trilinear filtering. The old 34x13x34 grid cost a full CPU sweep and a 3D upload
+// every time a lamp moved; at this spacing the field looks the same and the rebuild is four times
+// cheaper.
+export const nx = 20,
+  ny = 9,
+  nz = 20
 export const volumeData = new Uint8Array(nx * ny * nz * 4)
 export const irradiance = new T.Data3DTexture(volumeData, nx, ny, nz)
 irradiance.magFilter = irradiance.minFilter = T.LinearFilter

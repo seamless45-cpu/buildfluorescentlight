@@ -11,7 +11,7 @@ import { cable, model, type LampRig } from './models'
 import { Movement } from './movement'
 import { linkProbes } from './shading'
 import type { Ambience } from '../game/audio'
-import { disposeModel, envMap, maps } from './solids'
+import { disposeModel, envMap, maps, setAnisotropy } from './solids'
 
 type Representation = { key: string; root: T.Group; light?: FixtureLight; o: Part; link?: Link; bounds: T.Box3 }
 const zero = new T.Vector2(0, 0)
@@ -55,6 +55,7 @@ export class Viewport {
   private size = ''
   private worldId = ''
   private pointer = false
+  /** Last known value of `settings.shadows`, so a change is caught once and the key stays stable. */
   private shadow = true
   private software = false
   private lastDraw = ''
@@ -81,6 +82,12 @@ export class Viewport {
   private dustDue = 0
   /** Short grace window in which the last known busy state still forces full-rate frames. */
   private busyUntil = 0
+  /** Set when geometry changed and the sun's shadow map needs one settled rebuild. */
+  private shadowDue = false
+  /** Last frame that reached the render body, whether or not it painted. */
+  private seen = 0
+  /** Shader programs for the first picture have been built (behind the boot screen). */
+  private compiled = false
   private motesAt = 0
 
   constructor(
@@ -91,6 +98,9 @@ export class Viewport {
     const gl = this.renderer.getContext(),
       debug = gl.getExtension('WEBGL_debug_renderer_info')
     this.software = !!debug && /swiftshader|llvmpipe|software/i.test(gl.getParameter(debug.UNMASKED_RENDERER_WEBGL))
+    // Surface maps get the strongest filtering the device offers: grazing floors and walls are
+    // where crawling shimmer survives even a perfectly multisampled frame.
+    setAnisotropy(this.renderer.capabilities.getMaxAnisotropy())
     this.finish = new Finish(this.renderer, this.software)
     this.renderer.shadowMap.enabled = true
     this.renderer.shadowMap.type = T.PCFShadowMap
@@ -113,25 +123,37 @@ export class Viewport {
   }
 
   private prewarm() {
-    const renderer = this.renderer
-    // Decode the sound set while the loader is still up.
+    // Decode the sound set while the loader is still up. Shader work is *not* done here: the boot
+    // sequence runs on this same thread and a compile would freeze it halfway. The first frame of
+    // play compiles instead, behind the boot screen.
     this.game.bank.warm()
-    renderer.compile(this.scene, this.camera)
-    this.finish.prepare(renderer)
   }
 
-  private resize(moving = false) {
+  private resize() {
     const w = this.canvas.clientWidth,
       h = this.canvas.clientHeight
-    // A frame in motion is read through movement, so it can be softer and cheaper; a still frame
-    // gets the full picture. Software rasterisers need a much smaller buffer to stay responsive.
-    const budget = moving || !this.game.ready
-    const maxPixels = this.software ? (budget ? 72000 : 200000) : budget ? 1150000 : 1800000
+    // One resolution for every frame. This used to hand moving frames a much smaller buffer than
+    // still ones, which meant the drawing buffer *and* the multisampled render target were thrown
+    // away and rebuilt every time the player started or stopped walking: a visible hitch at exactly
+    // the moment the eye notices, twice per movement. Motion is cheaper because it draws fewer
+    // post-process pixels, not because it changes size.
+    //
+    // The cap is the whole display (retina included) up to a sane ceiling. At 1.8 megapixels a
+    // 1080p window was rendered at 0.93x and stretched, which is its own kind of blur and makes
+    // every multisampled edge look softer than it needs to. The adaptive tuner is what protects a
+    // slow machine; a fixed cap that undersamples a normal screen only protects the wrong one.
+    // Software rasterisers still need a much smaller buffer to stay responsive.
+    const maxPixels = this.software ? 210000 : 4200000
+    // Steps of a tenth of a device pixel: the tuner's small corrections then cost nothing until
+    // they add up to a whole step, instead of reallocating the target on every adjustment.
     const dpr = Math.max(
-      0.4,
-      Math.min(window.devicePixelRatio, 1.65, Math.sqrt(maxPixels / Math.max(w * h, 1))) *
-        this.game.settings.quality *
-        this.auto,
+      0.6,
+      Math.round(
+        Math.min(window.devicePixelRatio, 1.65, Math.sqrt(maxPixels / Math.max(w * h, 1))) *
+          this.game.settings.quality *
+          this.auto *
+          10,
+      ) / 10,
     )
     const size = [w, h, dpr].join()
     if (this.size === size || w === 0 || h === 0) return
@@ -141,24 +163,35 @@ export class Viewport {
     this.camera.aspect = w / h
     this.camera.updateProjectionMatrix()
   }
-  /** Trade resolution for frame rate when the GPU cannot keep up, and recover it when it can. */
+  /**
+   * Trade resolution for frame rate when the GPU cannot keep up, and recover it when it can.
+   *
+   * The old version multiplied its cap down with every cut, so a machine that dipped once was
+   * pinned at 40% resolution for the rest of the session and the picture stayed soft: a permanent
+   * downgrade from a temporary problem. The cap is now a time-limited pause, not a ratchet, and it
+   * is raised again whenever the renderer proves it has headroom.
+   */
   private tune(time: number, ms: number) {
     this.pace += (ms - this.pace) * 0.12
+    // A single slow frame is a shader compile or a GC pause, not a verdict on the machine.
     if (time - this.scaled < 900) return
-    // Well over one vsync means this machine cannot draw a frame at the current resolution.
-    if (this.pace > 26 && this.auto > 0.4) {
-      this.cap = this.auto * 0.9
-      this.capUntil = time + 45000
-      this.auto = Math.max(0.4, this.auto * 0.78)
+    if (this.pace > 26 && this.auto > 0.52) {
+      this.auto = Math.max(0.52, this.auto * 0.8)
+      // After a cut, refuse to climb back for a few seconds; then allow it again, always up to 1.
+      this.cap = this.auto
+      this.capUntil = time + 6000
       this.scaled = time
       this.pace = 17
-    } else if (this.pace < 18.5 && time - this.scaled > 3500) {
-      const limit = time > this.capUntil ? 1 : this.cap
+    } else if (this.pace < 19 && time - this.scaled > 1800) {
+      // Headroom: climb straight back towards full resolution instead of creeping by 8%.
+      const limit = time > this.capUntil ? 1 : Math.max(this.cap, this.auto)
       if (this.auto < limit) {
-        this.auto = Math.min(limit, this.auto * 1.08)
+        this.auto = Math.min(limit, this.auto + 0.12)
         this.scaled = time
       }
     }
+    // Once the pause has expired the cap is lifted for good, so a passing dip cannot stick.
+    if (time > this.capUntil) this.cap = 1
   }
 
   /**
@@ -345,7 +378,10 @@ export class Viewport {
       this.stale = false
     }
     if (rebuilt) {
-      if (solids) this.lights.sun.shadow.needsUpdate = true
+      // Placing something does change the shadows under it, but rebuilding the whole map costs a
+      // full second render of every caster in the room. Objects are placed rarely, so the map is
+      // marked dirty and refreshed once on the next still frame rather than in the placement frame.
+      if (solids) this.shadowDue = true
       this.updated++
     }
     this.lastRevision = revision
@@ -500,13 +536,18 @@ export class Viewport {
       game.ambience(silent, !game.w.day)
       return
     }
-    this.resize(quick)
-    // Renderer interfaces cap the frame rate; the picture is only rebuilt when the key changes.
+    this.resize()
+    // Cap the frame rate of a still picture. The last *processed* frame is tracked separately from
+    // the last drawn one, so an early return here can never starve the next frame: without that,
+    // a still workshop on a software renderer would wait seconds for its next update.
     if (!this.refresh && !dirty && !quick) {
       const cap = this.lights.drift ? 33 : 61
-      if (time - this.last < cap) return
-      if (this.software && time - this.last < (game.settings.speed > 1 ? 380 : 5000)) return
+      if (time - this.seen < cap) return
+      // Software rasterisers only get the slow repaint for genuinely idle scenes; anything the
+      // eye can notice (a switch, a lamp settling) arrives through `dirty` or `quick`.
+      if (this.software && time - this.seen < (game.settings.speed > 1 ? 380 : 1200)) return
     }
+    this.seen = time
     this.textureVersion = maps.version
     this.refresh = false
     const elapsed = Math.max(0, (time - this.last) / 1000),
@@ -517,9 +558,19 @@ export class Viewport {
     const paintedBefore = this.painted
     this.last = time
     this.sync()
-    if (this.shadow !== game.settings.shadows) {
-      this.shadow = game.settings.shadows
-      this.lights.sun.castShadow = this.shadow
+    // The shadow map is the most expensive single thing this renderer draws, so it is refreshed on
+    // purpose rather than whenever the scene moves. `this.shadow` is the last value the switch
+    // acted on: while the map is merely *due*, the flag stays as it was, or the frame would never
+    // settle into an idle state.
+    const wantShadow = game.settings.shadows
+    if (this.shadow !== wantShadow) {
+      this.shadow = wantShadow
+      this.lights.sun.castShadow = wantShadow
+      if (wantShadow) this.shadowDue = true
+    }
+    // One rebuild per settled frame, never mid-placement and never during a burst of frames.
+    if (this.shadowDue && !quick) {
+      this.shadowDue = false
       this.lights.sun.shadow.needsUpdate = true
     }
     this.movement.update(dt)
@@ -557,10 +608,19 @@ export class Viewport {
       game.positioning ? JSON.stringify(game.transform) : '',
       ...this.lights.lamps.map((l) => l.power.toFixed(1)),
     ].join()
-    // Contact shading and glow are a full-screen pass, so they only run on a still frame and only
-    // on machines with a real GPU. In motion the scene is drawn straight to the canvas.
-    const post = game.ready && game.settings.quality >= 0.79 && this.auto > 0.62 && !quick && !this.software
-    const look = key + '|' + (post ? 'p' : 'd')
+    // Every frame goes through the finish pass, because that pass is where multisampling lives:
+    // it draws into a 4x target and resolves it. Choosing it only on still frames meant the
+    // jagged, un-antialiased picture was the one you saw whenever anything moved.
+    // What varies is how much of the pass runs. Occlusion and bloom are per-pixel work for a
+    // machine that can afford them, on a still, full-quality frame; motion and software
+    // rasterisers get the cheap variant, which keeps the multisample resolve and tone curve.
+    const cheap =
+      this.software ||
+      !game.ready ||
+      quick ||
+      this.auto < 0.85 ||
+      game.settings.quality < 0.79
+    const look = key + '|' + (cheap ? 'c' : 'f')
     // Dust drifts slowly, so repainting it twice a second is enough to read as floating motes.
     const dust = this.motes.visible && time - this.motesAt > (this.software ? 1200 : 500)
     if (!animated && look === this.lastDraw && !dust) {
@@ -570,8 +630,7 @@ export class Viewport {
     this.lastDraw = animated ? '' : look
     this.motesAt = time
     const started = performance.now()
-    if (post) this.finish.draw(this.renderer, this.scene, this.camera)
-    else this.renderer.render(this.scene, this.camera)
+    this.finish.draw(this.renderer, this.scene, this.camera, cheap)
     this.renderCost = performance.now() - started
     this.painted = true
     // Only back-to-back repaints say how fast this machine draws; gaps after an idle pause do not.
@@ -579,6 +638,14 @@ export class Viewport {
     if (!this.software && game.ready && paintedBefore && gap > 0 && gap < 1200)
       this.tune(time, Math.min(400, Math.max(gap, this.renderCost)))
     if (!game.ready) {
+      // Build everything the first picture did not need while the boot screen still covers the
+      // canvas: the full-quality pass and the settled shadow map. A machine that skipped this
+      // paid for it in the first seconds of play, where a pause is felt.
+      if (!this.compiled) {
+        this.compiled = true
+        this.finish.prepare(this.renderer, this.scene, this.camera)
+        this.finish.draw(this.renderer, this.scene, this.camera)
+      }
       game.ready = true
       game.notify()
     }
@@ -688,7 +755,8 @@ export class Viewport {
       },
       opts,
     )
-    window.addEventListener('keydown', this.keydown, opts)
+    // `capture` so the boot screen can be skipped before a key reaches the movement code.
+    window.addEventListener('keydown', this.keydown, { ...opts, capture: true })
     window.addEventListener(
       'keyup',
       (e) => {
@@ -714,6 +782,9 @@ export class Viewport {
   private keydown = (e: KeyboardEvent) => {
     const g = this.game,
       k = e.code
+    // Any key is a request to get on with it: the boot screen drops its countdown and hands over.
+    // `skip` only fires before the first frame, so this does not swallow input in play.
+    if (!g.ready && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) g.skipBoot()
     if (k === 'Escape') {
       e.preventDefault()
       g.cancel()

@@ -82,6 +82,20 @@ export class Session {
   editPoint?: { id: string; i: number }
   target?: Hit
   ready = false
+  /**
+   * The boot screen's hand-over request. The screen is a countdown, not a loading bar, so a player
+   * who wants to get on with it can set this at any time; the first drawn frame then skips the
+   * rest of the sequence instead of leaving them waiting.
+   */
+  skipBoot() {
+    this.booting = false
+    this.notify()
+  }
+  /**
+   * True until the opening sequence is finished or skipped. A world that was already saved opens
+   * straight into play, so there is no sequence to wait for.
+   */
+  booting = !this.saves.length
   toast = ''
   version = 0
   revision = 0

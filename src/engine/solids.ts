@@ -50,6 +50,20 @@ export function glass(color: string, opacity: number, roughness = 0.17) {
 }
 const files = new Map<string, T.Texture>()
 export const maps = { pending: 0, version: 0 }
+/**
+ * Filtering strength for the surface maps, raised by the renderer once it exists.
+ *
+ * The floor and the wall blocks are viewed at a grazing angle for most of the time, and at four
+ * samples per pixel the texture read along them is what shimmered and crawled while the camera
+ * moved. That reads as aliasing even when every geometric edge is cleanly multisampled, so the
+ * anisotropic level is set from the device's own limit instead of a fixed guess.
+ */
+export const filtering = { anisotropy: 4 }
+export function setAnisotropy(level: number) {
+  filtering.anisotropy = Math.max(1, Math.min(level, 16))
+  for (const tex of textures.values()) tex.anisotropy = filtering.anisotropy
+  for (const tex of files.values()) tex.anisotropy = filtering.anisotropy
+}
 export function texture(name: string, rx = 1, ry = 1) {
   const key = `${name} ${rx},${ry}`
   if (!textures.has(key)) {
@@ -78,7 +92,7 @@ export function texture(name: string, rx = 1, ry = 1) {
     if (!name.endsWith('nor_gl') && !name.endsWith('rough')) map.colorSpace = T.SRGBColorSpace
     map.wrapT = map.wrapS = T.RepeatWrapping
     map.repeat.set(rx, ry)
-    map.anisotropy = 4
+    map.anisotropy = filtering.anisotropy
     textures.set(key, map)
   }
   return textures.get(key)!
@@ -101,7 +115,7 @@ export function canvasTexture(w: number, h: number, draw: (c: CanvasRenderingCon
   draw(cv.getContext('2d')!)
   const tex = new T.CanvasTexture(cv)
   tex.colorSpace = T.SRGBColorSpace
-  tex.anisotropy = 4
+  tex.anisotropy = filtering.anisotropy
   return tex
 }
 export function sticker(
