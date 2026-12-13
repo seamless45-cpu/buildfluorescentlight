@@ -10,10 +10,23 @@ import { Illumination, makeLight, type FixtureLight } from './lighting'
 import { cable, model, type LampRig } from './models'
 import { Movement } from './movement'
 import { linkProbes } from './shading'
+import type { Ambience } from '../game/audio'
 import { disposeModel, envMap, maps } from './solids'
 
 type Representation = { key: string; root: T.Group; light?: FixtureLight; o: Part; link?: Link; bounds: T.Box3 }
 const zero = new T.Vector2(0, 0)
+// A quiet ambience for paused panels, where the workshop is still running behind the glass.
+const silent: Ambience = {
+  hum: 0,
+  choke: 0,
+  click: 0,
+  glow: 0,
+  spark: 0,
+  strike: 0,
+  fail: 0,
+  flicker: 0,
+  electronic: false,
+}
 const walkKeys = ['KeyA', 'KeyD', 'KeyW', 'KeyS']
 
 export class Viewport {
@@ -53,6 +66,8 @@ export class Viewport {
   private aimed = 0
   // Static world geometry merged per material. The originals stay for picking only.
   private merged?: T.Group
+  /** Batch slots by material, so new geometry can be added without rebuilding the room. */
+  private slots = new Map<string | T.Material, { mesh: T.Mesh; capacity: number; parts: T.BufferGeometry[] }>()
   private stale = false
   // Adaptive resolution.
   private auto = 1
@@ -97,6 +112,8 @@ export class Viewport {
 
   private prewarm() {
     const renderer = this.renderer
+    // Decode the sound set while the loader is still up.
+    this.game.bank.warm()
     renderer.compile(this.scene, this.camera)
     this.finish.prepare(renderer)
   }
@@ -142,7 +159,13 @@ export class Viewport {
     }
   }
 
+  /**
+   * Rebuild the merged static geometry for the whole workshop. Adding a single object should not
+   * pay for this, so `sync` only calls it when something was removed and otherwise merges the new
+   * pieces in place with `mergeOne`.
+   */
   private merge() {
+    this.slots.clear()
     if (this.merged) {
       this.merged.traverse((o) => {
         if (o instanceof T.Mesh) o.geometry.dispose()
@@ -179,11 +202,72 @@ export class Viewport {
     this.scene.add(group)
   }
 
+  /**
+   * Merge a single newly built building into the static batch. This is the placement path: it costs
+   * a merge of one object's meshes rather than of every building in the room.
+   */
+  private mergeOne(root: T.Object3D) {
+    if (!this.merged) return this.merge()
+    const sets = new Map<string, { mat: T.Material; cast: boolean; meshes: T.Mesh[] }>()
+    root.updateWorldMatrix(true, false)
+    root.traverse((o) => {
+      if (!(o instanceof T.Mesh) || o.material.transparent || o.userData.decor) return
+      const id = o.material.uuid + (o.castShadow ? 'c' : '')
+      let set = sets.get(id)
+      if (!set) sets.set(id, (set = { mat: o.material, cast: o.castShadow, meshes: [] }))
+      set.meshes.push(o)
+    })
+    if (!sets.size) return
+    // Each material has one slot in the batch. Adding to a slot rewrites only that slot's geometry
+    // into a buffer with spare room, so repeated placement does not copy the whole room each time.
+    for (const { mat, cast, meshes } of sets.values()) {
+      const parts = meshes.map((m) => {
+        const shape = m.geometry.index ? m.geometry.toNonIndexed() : m.geometry.clone()
+        return shape.applyMatrix4(m.matrixWorld)
+      })
+      const addition = parts.length ? mergeGeometries(parts, false) : null
+      for (const p of parts) p.dispose()
+      if (!addition) continue
+      for (const m of meshes) m.visible = false
+      const slot = this.slots.get(mat) ?? this.slot(mat, cast)
+      this.append(slot, addition)
+      addition.dispose()
+    }
+  }
+
+  /** One batch slot per material: a mesh, and a buffer with room for more geometry. */
+  private slot(mat: T.Material, cast: boolean) {
+    const mesh = new T.Mesh(new T.BufferGeometry(), mat)
+    mesh.castShadow = cast
+    mesh.receiveShadow = true
+    mesh.frustumCulled = false
+    mesh.matrixAutoUpdate = false
+    this.merged!.add(mesh)
+    const slot = { mesh, capacity: 0, parts: [] as T.BufferGeometry[] }
+    this.slots.set(mat, slot)
+    return slot
+  }
+  private append(slot: { mesh: T.Mesh; capacity: number; parts: T.BufferGeometry[] }, addition: T.BufferGeometry) {
+    slot.parts.push(addition)
+    const need = slot.parts.reduce((n, g) => n + g.getAttribute('position').count, 0)
+    // Grow geometrically so a room full of small parts only changes vertex count a few times.
+    if (need > slot.capacity) slot.capacity = Math.max(1024, Math.ceil((need * 1.4) / 512) * 512)
+    // Merge from the parts on each addition: at these sizes that is a few milliseconds, and it
+    // keeps exact attribute layouts so nothing has to be interleaved or padded.
+    const shape = mergeGeometries(slot.parts, false)
+    if (!shape) return
+    if (slot.mesh.geometry) slot.mesh.geometry.dispose()
+    slot.mesh.geometry = shape
+  }
+
   private sync() {
     const { w, revision } = this.game
     if (revision === this.lastRevision) return
     const active = new Set<string>()
-    let rebuilt = false
+    let rebuilt = false,
+      removed = false
+    // Buildings that were only added can be merged one at a time; a removal needs a full rebuild.
+    const additions: T.Object3D[] = []
     // Only a change to solid geometry invalidates the sun's shadow map. Swapping a lamp or a tube
     // in the same place does not, and re-rendering that map is the single most expensive frame.
     let solids = false
@@ -226,6 +310,7 @@ export class Viewport {
       if (!link && isBuilding(s)) {
         this.stale = true
         solids = true
+        additions.push(root)
       }
       this.rendered.set(o.id, { root, o, link, key, light, bounds })
     }
@@ -239,6 +324,7 @@ export class Viewport {
         if (!v.link && isBuilding(specs[o.sku])) {
           this.stale = true
           solids = true
+          removed = true
         }
         disposeModel(v.root)
         this.rendered.delete(id)
@@ -250,7 +336,10 @@ export class Viewport {
         this.movement.walls.push(v)
     }
     if (this.stale) {
-      this.merge()
+      // A full rebuild is only needed when something was removed from the room; otherwise each new
+      // building folds into the existing batch, which keeps placement instant.
+      if (removed) this.merge()
+      else for (const root of additions) this.mergeOne(root)
       this.stale = false
     }
     if (rebuilt) {
@@ -260,7 +349,11 @@ export class Viewport {
     this.lastRevision = revision
     this.scene.background = new T.Color(w.day ? '#b8d0e0' : '#121d31')
     this.scene.fog!.color.set(w.day ? '#c3d3e2' : '#182133')
-    this.sky.userData.sky.color.setScalar(w.day ? 1.04 : 0.037)
+    // Day and night drive the dome, the sun disc and the skyline's unlit windows together.
+    this.sky.userData.sky.color.setScalar(w.day ? 1 : 0.055)
+    this.sky.userData.sun.visible = w.day
+    this.sky.userData.halo.visible = w.day
+    this.sky.userData.shell.userData.day = w.day
     this.motes.visible = w.day && w.template === 'shop'
   }
 
@@ -399,7 +492,7 @@ export class Viewport {
     const flashing = this.lights.busy
     const quick = time < this.motionUntil || flashing
     if (game.ready && game.paused && game.panel !== 'controls') {
-      game.ambience(0, 0)
+      game.ambience(silent, !game.w.day)
       return
     }
     this.resize(quick)
@@ -441,7 +534,7 @@ export class Viewport {
     }
     this.lights.update(time / 1000, this.camera, Math.min(5, elapsed))
     this.renderer.toneMappingExposure = this.lights.exposure
-    game.ambience(this.lights.hum, this.lights.clicks)
+    game.ambience(this.lights.sound, !game.w.day)
     this.lastVersion = game.version
     // Everything that can change the picture is folded into one key. While the key stays the same
     // the previous frame stays on screen, so a still workshop costs no GPU time at all.
@@ -502,6 +595,8 @@ export class Viewport {
     canvas.addEventListener(
       'pointerdown',
       (e) => {
+        // Browsers only allow audio after a gesture, so the sound bank opens here.
+        game.listen()
         if (game.paused || this.drag) return
         canvas.focus({ preventScroll: true })
         if (!game.locked) canvas.setPointerCapture(e.pointerId)

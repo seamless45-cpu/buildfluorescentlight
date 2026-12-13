@@ -49,7 +49,15 @@ export function Settings({ game: g }: { game: Session }) {
         />
         <Toggle name="Show joystick" value={cfg.joystick} onChange={(joystick) => update({ joystick })} />
         <Toggle name="Walking motion" value={cfg.motion} onChange={(motion) => update({ motion })} />
-        <Toggle name="Interaction sounds" value={cfg.sound} onChange={(sound) => update({ sound })} />
+        <Toggle
+          name="Interaction sounds"
+          value={cfg.sound}
+          onChange={(sound) => {
+            update({ sound })
+            if (!sound) g.bank.silence()
+            else g.listen()
+          }}
+        />
         <h4>Rendering</h4>
         <Toggle name="Dynamic sun shadows" value={cfg.shadows} onChange={(shadows) => update({ shadows })} />
         <Toggle name="Reduce flashing" value={cfg.flash} onChange={(flash) => update({ flash })} />

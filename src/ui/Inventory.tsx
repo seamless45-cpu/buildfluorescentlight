@@ -49,6 +49,8 @@ export function Inventory({ game: g }: { game: Session }) {
           .map((s) => part(s.sku))
     return items.filter((e) => {
       const s = specs[e.sku]
+      // "Fits target" shows what can physically go in. Ratings are not a filter: mismatches are
+      // the point of the stress test, and they are reported when the part is installed.
       if (match && fixture && (!isInsert(s) || fit(fixture, s).error)) return false
       return (
         !search ||

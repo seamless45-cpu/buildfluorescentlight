@@ -1,7 +1,13 @@
 import {
+  ballastAt,
+  bySlot,
   fit,
   insert,
+  judge,
+  starterAt,
+  isBallast,
   isInsert,
+  isStarter,
   isNode,
   isRoute,
   part,
@@ -12,6 +18,7 @@ import {
   type Vec,
 } from './catalog'
 import { solve } from './power'
+import { SoundBank, type Ambience } from './audio'
 import { anchor, closestLane, newPose, type Hit } from './tools'
 import {
   createWorld,
@@ -90,7 +97,8 @@ export class Session {
   history: string[] = []
   private listeners = new Set<() => void>()
   private timer = 0
-  private audio?: AudioContext
+  /** Recorded sounds, decoded once and played from memory. */
+  readonly bank = new SoundBank()
   private queued = false
   sub = (fn: () => void) => {
     this.listeners.add(fn)
@@ -113,71 +121,62 @@ export class Session {
     return !!this.panel
   }
   sound(on = true, soft = false) {
-    if (!this.settings.sound || typeof AudioContext === 'undefined') return
-    try {
-      const ac = (this.audio ??= new AudioContext())
-      if (ac.state === 'suspended') void ac.resume()
-      const o = ac.createOscillator(),
-        env = ac.createGain()
-      o.type = soft ? 'sine' : 'triangle'
-      o.frequency.value = on ? 740 : 445
-      o.frequency.exponentialRampToValueAtTime(93, ac.currentTime + 0.052)
-      env.gain.setValueAtTime(soft ? 0.044 : 0.076, ac.currentTime)
-      env.gain.exponentialRampToValueAtTime(0.001, ac.currentTime + 0.063)
-      o.connect(env)
-      env.connect(ac.destination)
-      o.start()
-      o.stop(ac.currentTime + 0.066)
-    } catch {
-      /* controls stay usable if audio is blocked */
-    }
+    if (!this.settings.sound) return
+    const clip = soft ? 'pickup' : on ? 'switch-on' : 'switch-off'
+    this.bank.play(clip, { gain: soft ? 0.55 : 0.72, near: 0, rate: 0.97 + Math.random() * 0.06 })
   }
-  private humGain?: GainNode
-  private humLevel = -1
-  private lastTick = 0
-  /** Ballast hum and starter contact clicks, driven by the lamps nearest the player. */
-  ambience(hum: number, clicks: number) {
-    const ac = this.audio
-    if (!ac || ac.state !== 'running') return
-    if (!this.settings.sound) hum = clicks = 0
-    const level = Math.min(0.045, hum * 0.016)
-    if (!this.humGain && level > 0) {
-      const gain = (this.humGain = ac.createGain())
-      gain.gain.value = 0
-      for (const [frequency, share] of [
-        [100, 1],
-        [200, 0.55],
-        [300, 0.3],
-        [400, 0.12],
-      ]) {
-        const tone = ac.createOscillator(),
-          part = ac.createGain()
-        tone.frequency.value = frequency
-        part.gain.value = share
-        tone.connect(part)
-        part.connect(gain)
-        tone.start()
-      }
-      gain.connect(ac.destination)
+  /** Open the audio context and decode the set, so the first real click is not silent. */
+  listen() {
+    if (this.settings.sound) this.bank.warm()
+  }
+  /** A dimmer detent or other small knob. */
+  turn(on: boolean) {
+    if (!this.settings.sound) return
+    this.bank.play('knob', { gain: 0.45, near: 0, rate: on ? 1.06 : 0.94, min: 0.045 })
+  }
+  /** A cable or wire being seated. */
+  connect() {
+    if (!this.settings.sound) return
+    this.bank.play('wire', { gain: 0.6, near: 0 })
+  }
+  /** Something heavy being put down. */
+  drop() {
+    if (!this.settings.sound) return
+    this.bank.play('drop', { gain: 0.55, near: 0 })
+  }
+  /** A part being fitted into a fixture. */
+  fitted() {
+    if (!this.settings.sound) return
+    this.bank.play('fit', { gain: 0.6, near: 0 })
+  }
+  /**
+   * Room sound driven by the lamps nearest the player: a ballast hum, the occasional starter
+   * contact, electrode sputter in a lamp that is still striking, and the building's own air.
+   * `sounds` is what the lighting model heard this frame.
+   */
+  ambience(sounds: Ambience, night = false) {
+    if (!this.bank.ready) return
+    if (!this.settings.sound) {
+      this.bank.silence()
+      return
     }
-    if (this.humGain && Math.abs(level - this.humLevel) > 0.0005) {
-      this.humLevel = level
-      this.humGain.gain.setTargetAtTime(level, ac.currentTime, 0.2)
-    }
-    if (clicks > 0 && ac.currentTime - this.lastTick > 0.04) {
-      this.lastTick = ac.currentTime
-      const tone = ac.createOscillator(),
-        env = ac.createGain()
-      tone.type = 'square'
-      tone.frequency.setValueAtTime(2900, ac.currentTime)
-      tone.frequency.exponentialRampToValueAtTime(900, ac.currentTime + 0.018)
-      env.gain.setValueAtTime(Math.min(0.05, 0.03 * clicks), ac.currentTime)
-      env.gain.exponentialRampToValueAtTime(0.0008, ac.currentTime + 0.03)
-      tone.connect(env)
-      env.connect(ac.destination)
-      tone.start()
-      tone.stop(ac.currentTime + 0.035)
-    }
+    // Careful listening is optional; without it only the loudest few things are played.
+    const hum = Math.min(0.34, sounds.hum * 0.02)
+    const choke = Math.min(0.3, sounds.choke * 0.022)
+    const humLevel = hum + choke * 0.5
+    // The recorded hums are a little wider than one ballast, so they sit lower in the mix.
+    this.bank.loop('hum-loop', hum * (sounds.electronic ? 1 : 0.4), { rate: 0.98 + 0.03 * Math.min(1, hum * 4) })
+    this.bank.loop('choke-loop', choke, { rate: 0.99 + 0.02 * Math.min(1, choke * 4) })
+    this.bank.loop('room-loop', (night ? 0.05 : 0.075) * (1 - Math.min(0.5, humLevel * 2)))
+    if (sounds.click > 0) this.bank.play('starter-click', { gain: Math.min(0.75, 0.4 * sounds.click), near: 0, min: 0.05 })
+    if (sounds.glow > 0)
+      this.bank.loop('starter-glow', Math.min(0.22, 0.1 * sounds.glow), { rate: 0.96 + 0.06 * sounds.glow })
+    else this.bank.loop('starter-glow', 0)
+    if (sounds.spark > 0) this.bank.play('sputter', { gain: Math.min(0.7, 0.3 * sounds.spark), near: 0, min: 0.22, rate: 0.9 + 0.2 * sounds.spark })
+    if (sounds.strike > 0) this.bank.play('strike', { gain: Math.min(0.8, 0.36 * sounds.strike), near: 0, min: 0.09 })
+    if (sounds.fail > 0) this.bank.play('flash', { gain: Math.min(0.6, 0.3 * sounds.fail), near: 0, min: 0.12 })
+    if (sounds.flicker > 0) this.bank.loop('flicker', Math.min(0.14, 0.08 * sounds.flicker))
+    else this.bank.loop('flicker', 0)
   }
   say(message: string) {
     clearTimeout(this.timer)
@@ -353,7 +352,7 @@ export class Session {
     this.mark()
     this.stashHeld()
     this.changed()
-    this.sound(false, true)
+    this.bank.play('drop', { gain: 0.45, near: 0 })
     this.say('Stored in inventory')
   }
   splitHeldPart(e: Part, p: Part, pickUp: boolean) {
@@ -401,7 +400,7 @@ export class Session {
     else this.w.objects = this.w.objects.filter((o) => o !== e)
     this.w.held = sub || e
     this.show(null)
-    this.sound()
+    this.bank.play('pickup', { gain: 0.7, near: 0, rate: 0.9 + Math.random() * 0.1 })
     this.changed()
     this.say(`Picked up ${specs[this.held!.sku].name}`)
   }
@@ -411,6 +410,7 @@ export class Session {
     else this.w.objects = this.w.objects.filter((o) => o !== e)
     this.w.stash.push(sub || e)
     this.show(null)
+    this.sound(false, true)
     this.changed()
     this.say('Removed to inventory')
   }
@@ -452,7 +452,10 @@ export class Session {
       if (delta === undefined) {
         this.mark()
         this.show('controls')
-      } else this.brightness((e.channels.length > 1 ? e.channels[c] : e.level) + delta)
+      } else {
+        this.turn(delta > 0)
+        this.brightness((e.channels.length > 1 ? e.channels[c] : e.level) + delta)
+      }
       return
     }
     this.mark()
@@ -505,9 +508,27 @@ export class Session {
     insert(target, p, res.slot)
     this.w.held = null
     this.resetTemporary()
-    this.sound()
+    this.fitted()
     this.changed()
-    this.say(`${specs[p.sku].name} fitted to ${specs[target.sku].name}`)
+    // Warn about a part that does not suit the fixture, but never refuse to fit it. Judge the
+    // combination directly: the circuit's own run reports missing gear while the rest is absent,
+    // which would hide the mismatch the player just created.
+    const s = specs[p.sku]
+    const verdict =
+      s.kind === 'tube' || isBallast(s) || isStarter(s)
+        ? judge(
+            specs[target.sku],
+            ballastAt(target, res.slot) && specs[ballastAt(target, res.slot)!.sku],
+            bySlot(target, 'tube', res.slot) && specs[bySlot(target, 'tube', res.slot)!.sku],
+            starterAt(target, res.slot) && specs[starterAt(target, res.slot)!.sku],
+          )
+        : undefined
+    this.circuit = solve(this.w)
+    this.say(
+      verdict && verdict.fit !== 'good'
+        ? `${s.name} fitted / ${verdict.why}`
+        : `${s.name} fitted to ${specs[target.sku].name}`,
+    )
   }
   primary(hit = this.target) {
     if (!hit || this.paused) return
@@ -564,7 +585,7 @@ export class Session {
     this.w.held = null
     this.resetTemporary()
     this.changed()
-    this.sound()
+    this.bank.play('drop', { gain: 0.5, near: 0, rate: 1.02 })
     this.say(`${s.name} placed`)
   }
   routeClick(hit: Hit) {
@@ -590,7 +611,7 @@ export class Session {
       for (const i of order) putPoint(l, points[i], hit.link.id + ':' + i)
       this.say('Cable routed through ' + specs[hit.link.sku].name)
     } else putPoint(l, anchor(hit, s.width! * 0.5))
-    this.sound(true, true)
+    this.connect()
     this.notify()
   }
   finish() {
@@ -606,7 +627,7 @@ export class Session {
     this.w.held = null
     this.resetTemporary()
     this.changed()
-    this.sound()
+    this.fitted()
     this.say(l.a && l.b ? 'Components linked' : 'Route secured')
   }
   manageLink(l: Link) {
@@ -657,7 +678,8 @@ export class Session {
   cycle() {
     this.test++
     this.show(null)
-    this.sound()
+    // The test cuts the circuit and brings it back, so the sounds come from the lamps striking.
+    this.sound(false)
     this.say('Testing connected lamps')
   }
   addMiddle(l: Link) {

@@ -187,11 +187,16 @@ function InspectionSlot({ game: g, e, compare = false }: { game: Session; e: Par
         )}
         <h3>{e.name || s.name}</h3>
         {runs &&
-          runs.map((r, i) => (
-            <div className={'status ' + (!r.issue ? 'ok' : 'warn')} key={i}>
-              Lamp {i + 1}: {r.issue || `${Math.round(r.drive * 100)}% output`}
-            </div>
-          ))}
+          runs.map((r, i) => {
+            // A lamp that fits but does not suit its gear still runs: show the mismatch, not just
+            // the output percentage, so the stress test has something to read.
+            const warn = !!r.issue || (r.fit && r.fit !== 'good')
+            return (
+              <div className={'status ' + (warn ? 'warn' : 'ok')} key={i}>
+                Lamp {i + 1}: {r.issue || r.why || `${Math.round(r.drive * 100)}% output`}
+              </div>
+            )
+          })}
         <dl>
           {Object.entries(data).map(([k, v]) => (
             <div key={k}>
