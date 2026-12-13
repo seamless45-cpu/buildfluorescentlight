@@ -6,6 +6,17 @@
     <meta name="color-scheme" content="dark" />
     <meta name="theme-color" content="#131719" />
     <link rel="icon" type="image/svg+xml" href="/mark.svg" />
+    <!--
+      Added by npm run build (scripts/pages.mjs): a manifest resolved under public/ would install
+      the folder rather than the app, so the Pages build points this one level up by hand.
+    -->
+    <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <!-- An installed app draws its own chrome; iOS only honours these two meta tags. -->
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Lumen" />
     <title>Lumen | Fluorescent Lighting Simulator</title>
   </head>
   <body>

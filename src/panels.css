@@ -59,6 +59,15 @@
   text-transform: uppercase;
   color: #aebabb;
 }
+/* Explanatory line under a control that needs it — why a button is disabled, what a toggle
+   actually changes. Quiet enough not to compete with the controls themselves. */
+.panel .settings-note {
+  margin: -2px 0 2px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: #93a0a2;
+  max-width: 46ch;
+}
 .panel svg,
 .dimmer-control svg {
   width: 17px;

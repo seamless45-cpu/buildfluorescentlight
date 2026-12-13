@@ -446,6 +446,26 @@ export function Hud({ game: g }: Props) {
           {g.toast}
         </div>
       )}
+      {/* A waiting build is offered, not forced: reloading under a half-wired circuit is worse
+          than running last week's code for another minute. */}
+      {g.updateReady && (
+        <div className="update-offer hud-glass" role="status">
+          <span>A new build is ready.</span>
+          <button className="btn affirm" onClick={() => g.applyUpdate?.()}>
+            Reload
+          </button>
+          <button
+            className="btn quiet"
+            aria-label="Dismiss"
+            onClick={() => {
+              g.updateReady = false
+              g.notify()
+            }}
+          >
+            <X />
+          </button>
+        </div>
+      )}
     </>
   )
 }

@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   Check,
   CircleHelp,
@@ -8,6 +8,8 @@ import {
   MapPin,
   Plus,
   Save,
+  Maximize2,
+  Smartphone,
   Settings2,
   Trash2,
   Undo2,
@@ -18,7 +20,16 @@ import { Session, defaults } from '../game/session'
 import { isRoute, specs, uid, type Part } from '../game/catalog'
 import { createWorld, templates, type World } from '../game/world'
 import { Check as Toggle, Panel, Range } from './Panel'
+import {
+  canFullscreen,
+  enterFullscreen,
+  exitFullscreen,
+  inFullscreen,
+  standalone,
+  type BeforeInstallPromptEvent,
+} from '../engine/app'
 
+type InstallPrompt = BeforeInstallPromptEvent
 export function Settings({ game: g }: { game: Session }) {
   const cfg = g.settings,
     update = (next: Partial<typeof cfg>) => {
@@ -79,6 +90,8 @@ export function Settings({ game: g }: { game: Session }) {
             <option value={360000}>100 hours / second</option>
           </select>
         </div>
+        <h4>App</h4>
+        <AppSection game={g} update={update} />
         <h4>World actions</h4>
         <div className="button-wrap">
           <button className="btn" onClick={() => g.resetPlayer()}>
@@ -109,6 +122,94 @@ export function Settings({ game: g }: { game: Session }) {
         </button>
       </footer>
     </Panel>
+  )
+}
+
+/**
+ * Install and fullscreen.
+ *
+ * Both are offered only when the browser can actually honour them: a button that does nothing is
+ * worse than no button. The install button is driven by `beforeinstallprompt`, which the browser
+ * fires once it has decided the app is installable (manifest, icons, service worker); iOS never
+ * fires it, so there the same row explains how to add to the home screen instead.
+ */
+function AppSection({ game: g, update }: { game: Session; update: (next: Partial<Session['settings']>) => void }) {
+  const [installable, setInstallable] = useState<InstallPrompt | null>(null)
+  const [installed, setInstalled] = useState(standalone())
+  const [full, setFull] = useState(inFullscreen())
+  useEffect(() => {
+    const onPrompt = (e: Event) => {
+      // Chrome shows its own mini-infobar unless the event is held back, which puts an install
+      // banner over the workshop while the player is wiring a circuit.
+      e.preventDefault()
+      setInstallable(e as InstallPrompt)
+    }
+    const onChange = () => {
+      const now = inFullscreen()
+      setFull(now)
+      setInstalled(standalone())
+      // Esc and the browser's own exit button bypass our button, so the saved preference is
+      // corrected here. Without this the next launch would try to go fullscreen again.
+      if (!now && g.settings.fullscreen) {
+        g.settings.fullscreen = false
+        g.queueSave()
+      }
+    }
+    addEventListener('beforeinstallprompt', onPrompt)
+    addEventListener('appinstalled', onChange)
+    document.addEventListener('fullscreenchange', onChange)
+    document.addEventListener('webkitfullscreenchange', onChange)
+    return () => {
+      removeEventListener('beforeinstallprompt', onPrompt)
+      removeEventListener('appinstalled', onChange)
+      document.removeEventListener('fullscreenchange', onChange)
+      document.removeEventListener('webkitfullscreenchange', onChange)
+    }
+  }, [g])
+  const toggle = async () => {
+    const next = !full
+    if (next) await enterFullscreen()
+    else await exitFullscreen()
+    // A refusal (no gesture, no permission) leaves the switch where the browser actually is.
+    setFull(inFullscreen())
+    update({ fullscreen: next && inFullscreen() })
+  }
+  return (
+    <>
+      <button className="btn" onClick={() => void toggle()} aria-pressed={full}>
+        <Maximize2 />
+        {full ? 'Leave fullscreen' : 'Go fullscreen'}
+      </button>
+      {!canFullscreen() && !installed && (
+        <p className="settings-note">
+          This browser cannot go fullscreen in a tab. Add Lumen to your home screen and it opens with no browser
+          chrome at all.
+        </p>
+      )}
+      {!installed ? (
+        <button
+          className="btn"
+          disabled={!installable}
+          onClick={async () => {
+            if (!installable) return
+            await installable.prompt()
+            const choice = await installable.userChoice.catch(() => null)
+            if (choice?.outcome === 'accepted') setInstalled(true)
+            setInstallable(null)
+          }}
+        >
+          <Smartphone />
+          {installable ? 'Install Lumen' : 'Not installable in this browser'}
+        </button>
+      ) : (
+        <p className="settings-note">
+          Running as an installed app. {g.settings.fullscreen ? 'Fullscreen is on.' : 'Fullscreen is available above.'}
+        </p>
+      )}
+      <p className="settings-note">
+        Installed, Lumen keeps its files on this device, so it opens and plays with no network.
+      </p>
+    </>
   )
 }
 
@@ -295,7 +396,7 @@ export function Help({ game: g }: { game: Session }) {
       className="small-panel help-panel"
       actions={
         <div className="tabs">
-          {['Build guide', 'Controls'].map((name) => (
+          {['Build guide', 'Controls', 'This device'].map((name) => (
             <button key={name} className={page === name ? 'chosen' : ''} onClick={() => change(name)}>
               {name}
             </button>
@@ -314,6 +415,41 @@ export function Help({ game: g }: { game: Session }) {
               <kbd>{key}</kbd>
             </div>
           ))
+        ) : page === 'This device' ? (
+          <>
+            <h3>Install and go fullscreen</h3>
+            <p>
+              Lumen is a web app, and it can be installed like one. Installed, it gets its own icon, opens without
+              browser chrome, and keeps its files on the device, so it starts with no network at all.
+            </p>
+            <h4>Install</h4>
+            <p>
+              On a computer, use the install button in the address bar, or Settings &gt; App. On Android the same
+              button appears in the menu. On an iPhone or iPad, Share &gt; Add to Home Screen: Safari does not offer an
+              install button, so that is the only way, and the installed app is also the only way to fill the screen
+              there.
+            </p>
+            <h4>Fullscreen</h4>
+            <p>
+              Settings &gt; App has a fullscreen button. Press it once and it stays that way for later visits — the
+              browser asks for one click before it will fill the display. Escape leaves fullscreen, and Lumen
+              remembers that too.
+            </p>
+            <h4>Offline</h4>
+            <p>
+              The page, the sounds and the surface maps are cached the first time they load. After that the app opens
+              on a plane or a dead hotspot. Your saved worlds live in this browser's storage, not on a server, so
+              export anything you would hate to lose: Settings &gt; World actions.
+            </p>
+            <h4>Updates</h4>
+            <p>
+              A new build is downloaded in the background but never swaps itself in mid-circuit. When one is ready,
+              a Reload offer appears in the corner. Take it when you are at a good stopping point.
+            </p>
+            <p className="notice">
+              {standalone() ? 'You are running the installed app now.' : 'You are in a browser tab.'}
+            </p>
+          </>
         ) : (
           <>
             <h3>Build your first light</h3>

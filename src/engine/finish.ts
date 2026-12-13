@@ -136,6 +136,12 @@ export class Finish {
   private quad: T.Mesh
   /** Set once the cheap material is the one bound, so material swaps are avoided per frame. */
   private cheap = false
+  /**
+   * What the quad is actually holding. The bloom chain swaps the quad onto its own materials, so
+   * `cheap` alone stopped describing the quad the moment bloom ran: on the next frame the flag had
+   * not changed and the finish pass was never re-bound, leaving the screen drawn by a bloom shader.
+   */
+  private bound: T.Material | null = null
   constructor(renderer: T.WebGLRenderer, software = false) {
     const hdr =
       renderer.extensions.has('EXT_color_buffer_float') || renderer.extensions.has('EXT_color_buffer_half_float')
@@ -199,6 +205,7 @@ export class Finish {
     })
     this.fast = make({ CHEAP: 1, ...(hdr ? {} : { LDR: 1 }) })
     this.quad = new T.Mesh(new T.PlaneGeometry(2, 2), this.full)
+    this.bound = this.full
     this.scene.add(this.quad)
   }
   /** Compile everything the pass needs, against the target it will actually draw into. */
@@ -210,7 +217,7 @@ export class Finish {
     // Both variants: the cheap one is used on the very next frame after a hand-over, and compiling
     // it there would put a stall exactly where the player has just started looking at the room.
     for (const material of [this.full, this.fast]) {
-      this.quad.material = material
+      this.bind(material)
       renderer.compile(this.scene, this.camera)
     }
     // The bloom chain runs against its own targets, and it is off by default, so without this the
@@ -219,13 +226,19 @@ export class Finish {
       [this.brightPass, this.bright],
       [this.blur, this.blurA],
     ] as const) {
-      this.quad.material = material
+      this.bind(material)
       renderer.setRenderTarget(target)
       renderer.compile(this.scene, this.camera)
     }
     renderer.setRenderTarget(this.target)
-    this.quad.material = this.cheap ? this.fast : this.full
+    this.bind(this.cheap ? this.fast : this.full)
     renderer.setRenderTarget(null)
+  }
+  /** Put a material on the resolve quad, skipping the assignment when it is already there. */
+  private bind(material: T.Material) {
+    if (this.bound === material) return
+    this.quad.material = material
+    this.bound = material
   }
   /** True when this frame draws the reduced variant, so a caller can predict the cost. */
   get cheapPass() {
@@ -236,10 +249,8 @@ export class Finish {
       h = renderer.domElement.height,
       tan = Math.tan((camera.fov * Math.PI) / 360),
       material = cheap ? this.fast : this.full
-    if (this.cheap !== cheap) {
-      this.quad.material = material
-      this.cheap = cheap
-    }
+    this.cheap = cheap
+    this.bind(material)
     // Reallocating a multisampled target throws its buffers away, so only touch the size when it
     // has really changed.
     if (this.target.width !== w || this.target.height !== h) this.target.setSize(w, h)
@@ -264,11 +275,11 @@ export class Finish {
     const bw = Math.max(1, Math.floor(w / 2)),
       bh = Math.max(1, Math.floor(h / 2))
     for (const t of [this.bright, this.blurA, this.blurB]) if (t.width !== bw || t.height !== bh) t.setSize(bw, bh)
-    this.quad.material = this.brightPass
+    this.bind(this.brightPass)
     this.brightPass.uniforms.texel.value.set(1 / w, 1 / h)
     renderer.setRenderTarget(this.bright)
     renderer.render(this.scene, this.camera)
-    this.quad.material = this.blur
+    this.bind(this.blur)
     this.blur.uniforms.picture.value = this.bright.texture
     this.blur.uniforms.direction.value.set(1 / bw, 0)
     renderer.setRenderTarget(this.blurA)
@@ -278,7 +289,7 @@ export class Finish {
     renderer.setRenderTarget(this.blurB)
     renderer.render(this.scene, this.camera)
     // Put the finish quad back on its own material before the caller draws it.
-    this.quad.material = this.cheap ? this.fast : this.full
+    this.bind(this.cheap ? this.fast : this.full)
   }
   dispose() {
     this.full.dispose()

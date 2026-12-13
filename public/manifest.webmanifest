@@ -1,0 +1,52 @@
+{
+  "name": "Lumen | Fluorescent Lighting Simulator",
+  "short_name": "Lumen",
+  "description": "A first-person fluorescent lighting sandbox: fit real branded tubes, ballasts and starters, wire them up, and watch them strike.",
+  "id": "/",
+  "start_url": "./",
+  "scope": "./",
+  "display": "fullscreen",
+  "display_override": ["fullscreen", "standalone"],
+  "orientation": "any",
+  "background_color": "#05070a",
+  "theme_color": "#131719",
+  "categories": ["simulation", "education", "utilities"],
+  "lang": "en",
+  "dir": "ltr",
+  "prefer_related_applications": false,
+  "icons": [
+    {
+      "src": "./icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icons/maskable-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "./icons/maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "screenshots": [
+    {
+      "src": "./workshop-start.webp",
+      "sizes": "2112x960",
+      "type": "image/webp",
+      "form_factor": "wide",
+      "label": "The workshop, lit by a run of battens"
+    }
+  ]
+}
