@@ -412,12 +412,27 @@ export class Illumination {
       spot.castShadow = game.settings.shadows
       spot.intensity = 0
       if (primary && spot.castShadow) {
-        const refresh = !spot.position.equals(primary.pos) || this.sun.shadow.needsUpdate
+        /*
+         * The key light's shadow map is the most expensive draw in the frame, so it is refreshed
+         * only when the *fixture* moves — never because the lamp's brightness changed.
+         *
+         * It used to key on `this.sun.shadow.needsUpdate`, which is the sun's flag: leaving it set
+         * made the spot re-render a 768² map on every frame for as long as anything was lit. On top
+         * of that, `primary.pos` is rebuilt each frame and the primary lamp's power ripples at
+         * 100 Hz on magnetic gear, so a moving fixture was not the only trigger either. The map is
+         * a property of the geometry casting it; the arc's brightness belongs to the colour.
+         */
+        const moved =
+          spot.position.distanceToSquared(primary.pos) > 1e-4 ||
+          spot.target.position.distanceToSquared(primary.normal) > 1e-6
         spot.position.copy(primary.pos)
         spot.target.position.copy(primary.pos).add(primary.normal)
         spot.color.copy(primary.color)
         spot.intensity = 0.53 * primary.power
-        if (refresh) spot.shadow.needsUpdate = true
+        if (moved) {
+          spot.shadow.needsUpdate = true
+          spot.target.updateMatrixWorld()
+        }
       }
     }
     const v = this.v

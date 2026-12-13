@@ -6,6 +6,7 @@ const fragmentShader = `
   uniform sampler2D picture;
   uniform sampler2D depth;
   uniform sampler2D bloom;
+  uniform sampler2D wide;
   uniform float glow;
   uniform vec2 clip;
   uniform vec2 tangent;
@@ -54,11 +55,11 @@ const fragmentShader = `
       }
       float ao=clamp(1.-occ*(3./float(SAMPLES)),.36,1.);
       src*=mix(vec3(ao),vec3(1.),smoothstep(.48,.95,src));
-      src=src*(.82+.33*smoothstep(.0,.65,src))+glow*texture2D(bloom,coord).rgb;
+      src=src*(.82+.33*smoothstep(.0,.65,src))+glow*(texture2D(bloom,coord).rgb+texture2D(wide,coord).rgb*1.4);
     #else
       // The cheap variant exists for software rasterisers. It keeps the same tone curve, so a
       // frame drawn this way matches the full picture rather than popping when the pass changes.
-      src=src*(.82+.33*smoothstep(.0,.65,src))+glow*texture2D(bloom,coord).rgb;
+      src=src*(.82+.33*smoothstep(.0,.65,src))+glow*(texture2D(bloom,coord).rgb+texture2D(wide,coord).rgb*1.4);
     #endif
 
     src+=vec3(.002,.003,.004);
@@ -87,22 +88,52 @@ const brightShader = `
     // An 8-bit target cannot store anything above white, so the threshold comes down and the
     // result is scaled back up to stand in for the missing range. Both variants end up glowing
     // by a similar amount, which is what stops the look changing with the machine.
+    /*
+     * Where the glow starts, and how much range above it survives.
+     *
+     * The tube shader drives the arc at about 3.7x white, so a *lit* lamp is several times over the
+     * display range while a merely bright surface is just under 1. The old PEAK of 2.4 clipped the
+     * lamps off partway: a freshly struck tube and a tired one both came out at the same blown-out
+     * value, and the bloom stopped carrying any information about how bright the lamp was. Raising
+     * the ceiling keeps the difference, and a higher threshold keeps ordinary white walls — which
+     * are at or below 1 — from blooming at all, so only the lamps glow.
+     *
+     * The 8-bit fallback cannot store above 1, so it has to fold the range down instead: the
+     * threshold drops and the gain stands in for the missing headroom. That was already the intent,
+     * but with PEAK 1 the composite came out a third as bright as the HDR path, which is why bloom
+     * looked different depending on the machine.
+     */
     #ifdef LDR
-      #define THRESH .72
-      #define GAIN 3.4
+      #define THRESH .78
+      #define GAIN 4.6
       #define PEAK 1.
     #else
-      #define THRESH 1.05
+      #define THRESH 1.15
       #define GAIN 1.
-      #define PEAK 2.4
+      #define PEAK 6.5
     #endif
     #define TAP(uv) min(max(texture2D(picture,uv).rgb-THRESH,vec3(0.)),vec3(PEAK))*GAIN
-    c+=TAP(coord)*2.;
-    c+=TAP(coord+vec2(texel.x,0.));
-    c+=TAP(coord-vec2(texel.x,0.));
-    c+=TAP(coord+vec2(0.,texel.y));
-    c+=TAP(coord-vec2(0.,texel.y));
-    gl_FragColor=vec4(c/6.,1.);
+    /*
+     * The taps are spaced by *this* target's texel, not the source's.
+     *
+     * texel is 1/sourceWidth, but this pass writes at half that resolution, so one of its pixels
+     * already covers two source texels. Sampling +/-1 source texel around the centre therefore
+     * landed inside the same output pixel's footprint — the cross collapsed onto the centre tap and
+     * the "bright pass" was in practice a point sample. It is now one output texel, so the four
+     * neighbours are the four that matter, and the weights are a proper 3x3 bilinear tent rather
+     * than a lopsided 2/1 cross.
+     */
+    vec2 step = texel * 1.;
+    c+=TAP(coord)*4.;
+    c+=TAP(coord+vec2(step.x,0.))*2.;
+    c+=TAP(coord-vec2(step.x,0.))*2.;
+    c+=TAP(coord+vec2(0.,step.y))*2.;
+    c+=TAP(coord-vec2(0.,step.y))*2.;
+    c+=TAP(coord+step)*1.;
+    c+=TAP(coord-step)*1.;
+    c+=TAP(coord+vec2(step.x,-step.y))*1.;
+    c+=TAP(coord+vec2(-step.x,step.y))*1.;
+    gl_FragColor=vec4(c/16.,1.);
   }
 `
 const blurShader = `
@@ -110,11 +141,22 @@ const blurShader = `
   uniform vec2 direction;
   varying vec2 coord;
   void main(){
-    // Nine taps with Gaussian weights (sigma ~6 texels), in one axis; two passes make a round
-    // blur. The glow wants to be wide and soft, not a tight rim around each lamp.
-    vec3 c=texture2D(picture,coord).rgb*.3154;
-    c+=(texture2D(picture,coord+direction*4.).rgb+texture2D(picture,coord-direction*4.).rgb)*.2524;
-    c+=(texture2D(picture,coord+direction*9.5).rgb+texture2D(picture,coord-direction*9.5).rgb)*.0899;
+    /*
+     * Five taps at 0, +/-1.4, +/-3.3 texels, Gaussian weighted (sigma ~2.4 texels).
+     *
+     * The previous kernel sampled only at 0, +/-4 and +/-9.5 texels. Wide taps with nothing between
+     * them do not blur, they *ring*: each output pixel is a weighted sum of samples from three
+     * widely separated places, so a bright point becomes a bright dot with a detached ring around
+     * it instead of a soft falloff. That is the "odd" bloom — a hard-edged halo with a dark gap
+     * inside it, and it gets worse the smaller the target.
+     *
+     * The taps now sit close enough together to overlap, so the result is a continuous spread. The
+     * radius is smaller, but the blur runs at half resolution and is then bilinearly upsampled,
+     * which buys the reach back smoothly instead of in rings.
+     */
+    vec3 c=texture2D(picture,coord).rgb*.3249;
+    c+=(texture2D(picture,coord+direction*1.4).rgb+texture2D(picture,coord-direction*1.4).rgb)*.2543;
+    c+=(texture2D(picture,coord+direction*3.3).rgb+texture2D(picture,coord-direction*3.3).rgb)*.0833;
     gl_FragColor=vec4(c,1.);
   }
 `
@@ -135,6 +177,15 @@ export class Finish {
   private bright: T.WebGLRenderTarget
   private blurA: T.WebGLRenderTarget
   private blurB: T.WebGLRenderTarget
+  /**
+   * The wide chain, at quarter resolution. Bloom is two Gaussians added together — a tight core for
+   * the tube itself and a broad halo for the light it throws — which is how the effect is built
+   * everywhere it looks right. One small kernel alone gives either a hard rim or no spread at all.
+   * The second level is a quarter of the pixels and reaches four times as far for the same tap
+   * spacing, so the halo costs a sixteenth of what it would at full resolution.
+   */
+  private wideA: T.WebGLRenderTarget
+  private wideB: T.WebGLRenderTarget
   private brightPass: T.ShaderMaterial
   private blur: T.ShaderMaterial
   private empty: T.DataTexture
@@ -171,6 +222,8 @@ export class Finish {
     this.bright = bloomTarget()
     this.blurA = bloomTarget()
     this.blurB = bloomTarget()
+    this.wideA = bloomTarget()
+    this.wideB = bloomTarget()
     this.brightPass = new T.ShaderMaterial({
       uniforms: { picture: { value: this.target.texture }, texel: { value: new T.Vector2() } },
       defines: hdr ? {} : { LDR: 1 },
@@ -192,6 +245,7 @@ export class Finish {
           picture: { value: this.target.texture },
           depth: { value: this.target.depthTexture },
           bloom: { value: this.empty },
+          wide: { value: this.empty },
           glow: { value: 0 },
           adapt: { value: new T.Vector3(1, 1, 1) },
           clip: { value: new T.Vector2() },
@@ -204,10 +258,19 @@ export class Finish {
         vertexShader: `varying vec2 coord;void main(){coord=uv;gl_Position=vec4(position.xy,0.,1.);}`,
         fragmentShader,
       })
-    // Samples are the per-pixel occlusion taps, the costly part. The full pass also adds a light
-    // edge filter and the bloom from over-range pixels; the cheap one is the tone curve alone.
+    /*
+     * Samples are the per-pixel occlusion taps, the costly part: each one reconstructs a world
+     * position from the depth buffer and compares it against a surface normal, so ten of them is by
+     * far the most expensive thing in the frame that is not the scene itself.
+     *
+     * Six is where the difference stops being visible. The taps are spread by a rotated low-
+     * discrepancy sequence and the result is clamped, so the noise at six is below the grain the
+     * tone curve already adds; ten was buying accuracy nobody can see at the cost of two thirds
+     * more depth fetches per pixel. The full pass keeps the edge filter and the bloom; the cheap
+     * one is the tone curve alone.
+     */
     this.full = make({
-      SAMPLES: 10,
+      SAMPLES: 6,
       FILTER_EDGES: 1,
       ...(hdr ? {} : { LDR: 1 }),
     })
@@ -233,6 +296,7 @@ export class Finish {
     for (const [material, target] of [
       [this.brightPass, this.bright],
       [this.blur, this.blurA],
+      [this.blur, this.wideA],
     ] as const) {
       this.bind(material)
       renderer.setRenderTarget(target)
@@ -278,6 +342,7 @@ export class Finish {
     if (bloom) this.glow(renderer, w, h)
     for (const material of [this.full, this.fast]) {
       material.uniforms.bloom.value = bloom ? this.blurB.texture : this.empty
+      material.uniforms.wide.value = bloom ? this.wideB.texture : this.empty
       material.uniforms.glow.value = bloom ? 1 : 0
     }
     renderer.setRenderTarget(null)
@@ -292,7 +357,8 @@ export class Finish {
       bh = Math.max(1, Math.floor(h / 2))
     for (const t of [this.bright, this.blurA, this.blurB]) if (t.width !== bw || t.height !== bh) t.setSize(bw, bh)
     this.bind(this.brightPass)
-    this.brightPass.uniforms.texel.value.set(1 / w, 1 / h)
+    // The bright pass writes at half resolution, so its tap spacing is measured in output texels.
+    this.brightPass.uniforms.texel.value.set(1 / bw, 1 / bh)
     renderer.setRenderTarget(this.bright)
     renderer.render(this.scene, this.camera)
     this.bind(this.blur)
@@ -304,6 +370,23 @@ export class Finish {
     this.blur.uniforms.direction.value.set(0, 1 / bh)
     renderer.setRenderTarget(this.blurB)
     renderer.render(this.scene, this.camera)
+    /*
+     * The wide halo: the same separable blur run again on the already-blurred half-resolution
+     * result, at quarter resolution. Downsampling is itself a blur, so the second level reaches
+     * roughly four times as far for the same number of taps — a wide soft halo for almost nothing.
+     * The composite adds both levels.
+     */
+    const qw = Math.max(1, Math.floor(w / 4)),
+      qh = Math.max(1, Math.floor(h / 4))
+    for (const t of [this.wideA, this.wideB]) if (t.width !== qw || t.height !== qh) t.setSize(qw, qh)
+    this.blur.uniforms.picture.value = this.blurB.texture
+    this.blur.uniforms.direction.value.set(1 / qw, 0)
+    renderer.setRenderTarget(this.wideA)
+    renderer.render(this.scene, this.camera)
+    this.blur.uniforms.picture.value = this.wideA.texture
+    this.blur.uniforms.direction.value.set(0, 1 / qh)
+    renderer.setRenderTarget(this.wideB)
+    renderer.render(this.scene, this.camera)
     // Put the finish quad back on its own material before the caller draws it.
     this.bind(this.cheap ? this.fast : this.full)
   }
@@ -312,7 +395,7 @@ export class Finish {
     this.fast.dispose()
     this.brightPass.dispose()
     this.blur.dispose()
-    for (const t of [this.bright, this.blurA, this.blurB]) t.dispose()
+    for (const t of [this.bright, this.blurA, this.blurB, this.wideA, this.wideB]) t.dispose()
     this.empty.dispose()
     this.quad.geometry.dispose()
     this.target.dispose()

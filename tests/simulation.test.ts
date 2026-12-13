@@ -419,8 +419,10 @@ test('Afterglow fades to black after the switch, and a dead lamp never glows', (
   const run = () => solve(w).runs.get(f.id)![0]
   const sim = new LampSim(11)
   // A tube is not fully bright the moment it strikes: the mercury has to reach its working
-  // pressure, which the model now takes a minute to do. Give it that minute before judging.
-  for (let i = 0; i < 60 * 90; i++) sim.step(1 / 60, run())
+  // pressure. That is genuinely slow — measured lamps take 2-4 minutes to reach 90% of output from
+  // a cold start — so the model is given three minutes here. At 90 s it is deliberately still only
+  // part-way up, which is why this no longer passes at a minute.
+  for (let i = 0; i < 60 * 180; i++) sim.step(1 / 60, run())
   assert.ok(sim.out.intensity > 0.8 && sim.out.after > 0.3, `a lit lamp holds the phosphor bright (${sim.out.intensity.toFixed(2)})`)
   src.channels[0] = 0
   let sawGlow = false

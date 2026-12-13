@@ -4,6 +4,7 @@ import {
   lumenDepreciation,
   mercuryOutput,
   rippleDepth,
+  rippleAverage,
   startCost,
   RECTIFY_HZ,
 } from './physics'
@@ -595,8 +596,22 @@ export class LampSim {
         {
           const wall = spec.tube === 'T5' ? 34 : spec.tube === 'T12' ? 62 : 48
           const drive = Math.min(1.35, run.drive)
-          const target = Math.min(1.05, Math.pow(drive, 1.3) * (0.86 + 0.18 * speed))
-          this.pressure = Math.min(target, this.pressure + (sub / (wall * speed)) * (target - this.pressure))
+          /*
+           * The cold-spot temperature the lamp is heading for, as a fraction of its design point.
+           *
+           * This used to target as high as 1.05, and `mercuryOutput` caps at 1, so a lamp that had
+           * been running for a while produced 5% more pressure than it could use and the output sat
+           * a tenth above rated — a lamp cannot be brighter than its rated lumens from warm-up, and
+           * it made the whole room drift bright over the first two minutes.
+           *
+           * The wall constant matters more than it looks. `wall` is a 48 s time constant, so the
+           * model reached full output in about a minute; real T8 lamps take 2-4 minutes to reach
+           * 90% of output from cold, because the cold spot is the *coldest* part of the envelope and
+           * it lags the wall it sits on. The constant is stretched to match, with T5 faster and T12
+           * slower as their envelopes are.
+           */
+          const target = Math.min(1, Math.pow(drive, 1.3) * (0.86 + 0.18 * speed))
+          this.pressure = Math.min(target, this.pressure + (sub / (wall * 2.6 * speed)) * (target - this.pressure))
           // Striations need a cold wall, a lower-than-design current, and they only appear in a
           // band: a cold lamp on reduced drive, not a warm one and not a hard-driven one.
           const wants =
@@ -651,8 +666,17 @@ export class LampSim {
     const rated =
       run.drive *
       (spec.phosphor === 'Halophosphate' ? 0.82 : spec.phosphor === 'Specialty' ? 0.7 : 1) *
-      // Lumen output for the same arc: some coatings are simply brighter.
-      (spec.brand?.light ?? 1) *
+      /*
+       * Luminous efficacy of the coating, relative to the reference.
+       *
+       * This used to multiply straight through, so a maker listed at 1.06 made the lamp produce
+       * 106% of its own rated lumens — a tube brighter than the label on it, which is not a thing
+       * that can happen. A coating that is genuinely better at converting the arc's 254 nm into
+       * visible light shows up as *higher initial lumens for the same wattage*, which the catalogue
+       * already states in the lamp's own data. Here it is bounded to the rated output: the brand
+       * factor can only hold a lamp nearer its rating, never above it.
+       */
+      Math.min(1, spec.brand?.light ?? 1) *
       eaten *
       bandLoss *
       (1 - 0.19 * wear) *
@@ -669,7 +693,10 @@ export class LampSim {
     // the optimum and output rolls off again, which is why an overdriven lamp does not simply get
     // brighter. A cold tube makes a fraction of its output; the proportion depends on the fill.
     const fill_pressure = Math.min(1, this.pressure)
-    const overdrive = Math.max(0, fill_pressure - 1)
+    // `pressure` can sit slightly above 1 on an overdriven lamp; that excess is what costs light,
+    // so it is taken from the *unclamped* value. Reading it from the clamped one made this zero
+    // always, and an overdriven lamp simply got brighter than its rating.
+    const overdrive = Math.max(0, this.pressure - 1)
     const steady = mercuryOutput(fill_pressure) * (1 - 0.22 * overdrive)
     let level = 0,
       swirl = 0,
@@ -733,13 +760,28 @@ export class LampSim {
         // A reignition failure is a rare event, not a coin toss per frame. Its chance per second
         // rises with the ripple the choke cannot smooth and with how little emission the cathodes
         // still have, so a healthy lamp almost never misses and a tired one stutters.
-        const missRate = (0.02 + 3.4 * ripple) * (1 - 0.55 * this.emission())
+        /*
+         * `ripple` now already carries the healthy lamp's 30% swing, so it must not also drive the
+         * *random* dropouts: doing both made a healthy magnetic installation miss the arc about
+         * twice a second, which reads as a fault rather than as mains hum. A miss is an ageing
+         * event — a spent cathode and a high reignition voltage — so it is keyed to those alone.
+         */
+        const missRate = (0.01 + 0.5 * Math.max(wear, age - 0.55, 0)) * (1 - 0.55 * this.emission())
         const misses = magnetic && !reduced && this.rnd() < missRate * sub ? 0.4 + 0.4 * this.rnd() : 1
         // Instant start leaves the electrodes cold, so the arc sputters for the first fifth of a
         // second until the discharge itself has heated them.
         const coldStart = b.start === 'Instant' && this.t < 0.22 ? 0.65 + 0.35 * this.rnd() : 1
         this.plasma += (1 - this.plasma) * Math.min(1, sub * 22)
         level *= this.plasma * misses * coldStart
+        /*
+         * The 100 Hz modulation itself, which is the defining visual signature of magnetic gear.
+         *
+         * It was computed above and reported in `detail.ripple` for the sound model, but it was
+         * never applied to the light: the lamp's output was the same on a magnetic ballast as on
+         * an electronic one, apart from occasional random dropouts. The single most obvious thing
+         * about a magnetically ballasted installation was therefore absent.
+         */
+        level *= rippleAverage(this.clock, sub, ripple)
         // One spent cathode makes the lamp rectify: it conducts on alternate half-cycles, so the
         // light falls at mains frequency rather than twice mains, which the eye reads as violent
         // flicker. Both spent cathodes mean there is no arc at all.
