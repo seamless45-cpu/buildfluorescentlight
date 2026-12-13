@@ -48,6 +48,8 @@ export const defaults = {
   sound: true,
   flash: false,
   speed: 1,
+  /** Hold the viewport fullscreen while playing. The browser still decides whether it may. */
+  fullscreen: false,
 }
 const saveKey = 'lumen-world-v2-'
 function load<T>(key: string, fallback: T): T {
@@ -197,6 +199,25 @@ export class Session {
     if (sounds.fail > 0) this.bank.play('flash', { gain: Math.min(0.6, 0.3 * sounds.fail), near: 0, min: 0.12 })
     if (sounds.flicker > 0) this.bank.loop('flicker', Math.min(0.14, 0.08 * sounds.flicker))
     else this.bank.loop('flicker', 0)
+  }
+  /**
+   * A new build has installed itself and is waiting to take over.
+   *
+   * The worker deliberately does not activate on its own: swapping the cached shell mid-session
+   * would reload the app under a player who is halfway through wiring a circuit. The HUD shows a
+   * quiet offer instead, and `applyUpdate` is what the player's click runs.
+   */
+  updateReady = false
+  applyUpdate?: () => void
+  offerUpdate(apply: () => void) {
+    this.applyUpdate = () => {
+      this.updateReady = false
+      apply()
+      // The new worker claims the page on activation; a reload is what actually runs its shell.
+      window.setTimeout(() => window.location.reload(), 120)
+    }
+    this.updateReady = true
+    this.notify()
   }
   say(message: string) {
     clearTimeout(this.timer)

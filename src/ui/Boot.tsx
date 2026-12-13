@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { Session } from '../game/session'
+import { catalog } from '../game/catalog'
 
 /**
  * The boot screen.
@@ -19,7 +20,10 @@ type Line = { label: string; value: string }
 
 const lines: Line[] = [
   { label: 'LUMEN lighting simulator', value: 'REV 2.4' },
-  { label: 'Catalogue', value: '471 TUBE VARIANTS' },
+  // Counted from the catalogue rather than written down: the number changed when the invented
+  // lamp series were replaced with real branded lines, and a stale figure on the first screen is
+  // the first thing a player reads.
+  { label: 'Catalogue', value: `${catalog.filter((s) => s.kind === 'tube').length} TUBE VARIANTS` },
   { label: 'Ballast driver model', value: 'MAGNETIC / ELECTRONIC' },
   { label: 'Irradiance probe grid', value: '34 x 13 x 34' },
   { label: 'Surface library', value: 'LOADED' },

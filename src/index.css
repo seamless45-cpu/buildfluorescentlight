@@ -234,6 +234,38 @@ main > canvas {
   font-weight: 550;
   z-index: 10;
 }
+/* A waiting build. Sits below the toast so a save confirmation is never covered, and takes
+   pointer events because it has buttons in it. */
+.update-offer {
+  position: absolute;
+  left: 50%;
+  top: calc(13.5% + 52px);
+  transform: translateX(-50%);
+  padding: 8px 10px 8px 16px;
+  border-radius: 9px;
+  border: 1px solid var(--edge);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  font-weight: 550;
+  z-index: 11;
+  animation: fade 0.21s;
+  white-space: nowrap;
+}
+.update-offer .btn {
+  padding: 5px 11px;
+  font-size: 12px;
+}
+.update-offer .quiet {
+  padding: 5px;
+  display: grid;
+  place-items: center;
+}
+.update-offer .quiet svg {
+  width: 14px;
+  height: 14px;
+}
 .toast:before {
   content: '';
   display: block;

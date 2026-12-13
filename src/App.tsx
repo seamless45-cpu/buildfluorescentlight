@@ -7,6 +7,7 @@ import { Inspect } from './ui/Inspect'
 import { Circuits, Dimmer } from './ui/Circuits'
 import { Help, Settings, Worlds } from './ui/Settings'
 import { Boot } from './ui/Boot'
+import { enterFullscreen, registerWorker } from './engine/app'
 import './panels.css'
 
 export default function App() {
@@ -32,10 +33,40 @@ export default function App() {
         }
       })
     })
+    // The service worker waits until after the first frame: its install step fetches the shell
+    // and the boot images, and that is the last thing that should compete with shader compiles.
+    const stopWorker = registerWorker((apply) => game.offerUpdate(apply))
+    // A saved fullscreen preference is re-applied on the next gesture, not at load: browsers only
+    // grant fullscreen from a user gesture, so a request at startup is refused without a word. The
+    // first pointer or key press anywhere is that gesture; both listeners then come off.
+    const arm: (() => void) | null = game.settings.fullscreen
+      ? () => {
+          removeEventListener('pointerdown', arm as EventListener, true)
+          removeEventListener('keydown', arm as EventListener, true)
+          void enterFullscreen().then((ok) => {
+            // The browser said no. Stop claiming fullscreen is on, or the panel would lie.
+            if (!ok) {
+              game.settings.fullscreen = false
+              game.notify()
+            }
+          })
+        }
+      : null
+    if (arm) {
+      const handler = arm as EventListener
+      addEventListener('pointerdown', handler, true)
+      addEventListener('keydown', handler, true)
+    }
+
     return () => {
       cancelAnimationFrame(first)
       cancelAnimationFrame(second)
       viewport?.dispose()
+      stopWorker?.()
+      if (arm) {
+        removeEventListener('pointerdown', arm as EventListener, true)
+        removeEventListener('keydown', arm as EventListener, true)
+      }
     }
   }, [game])
   return (
