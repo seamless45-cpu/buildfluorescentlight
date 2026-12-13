@@ -84,7 +84,10 @@ export function linkProbes(root: T.Object3D) {
 // One material per lamp. The discharge is drawn along the glass in the shader:
 // uArc = phosphor output, lit fraction (grows from both electrodes), striation depth, time.
 // uEnd = cathode glow at either end, end blackening from sputtered emitter, hotspot from a worn
-// cathode whose emitter has been blasted off the coil, unused.
+// cathode whose emitter has been blasted off the coil, phosphor afterglow (0..1).
+//
+// Afterglow is fed only by a running arc and decays in the simulation. A tube at end of life has
+// no arc and therefore no afterglow, which is why it goes dark instead of keeping a ghost.
 export function tubeMaterial(base: T.MeshStandardMaterial) {
   const material = base.clone()
   material.userData = { temporary: true, probes: true }
@@ -124,12 +127,16 @@ export function tubeMaterial(base: T.MeshStandardMaterial) {
             // Emitter lost from the coil shows as a colder, bluer patch at the very end of the arc.
             float worn = smoothstep(.55, 1., uEnd.z);
             vec3 arcColor = mix(vec3(1.), vec3(.82, .9, 1.0), worn * .7);
+            // Afterglow is the phosphor's own light, so it carries the full length, not only the
+            // part the arc has reached, and it is cold and dim compared with a live arc.
+            float ghost = uEnd.w;
             vec3 cathode = vec3(1., .31, .09) * (smoothstep(.075, .0, vAlong) * uEnd.x + smoothstep(.925, 1., vAlong) * uEnd.y);
             // A hot spot burns through the thinned coil near the end once the emitter is mostly gone.
             float spot = smoothstep(.035, .0, abs(vAlong - (.021 + .012 * sin(uArc.w * .7)))) * smoothstep(.78, 1., uEnd.z)
                        + smoothstep(.035, .0, abs(1. - vAlong - (.024 + .01 * cos(uArc.w * .5)))) * smoothstep(.85, 1., uEnd.z);
+            vec3 glow = totalEmissiveRadiance * ghost * .22 * vec3(.86, .92, 1.);
             totalEmissiveRadiance = totalEmissiveRadiance * uArc.x * lit * max(bands, 0.) * shade * arcColor
-                                    + cathode * 1.7 + vec3(1., .62, .34) * spot * 2.2;
+                                    + cathode * 1.7 + vec3(1., .62, .34) * spot * 2.2 + glow;
           }`,
         )
   }

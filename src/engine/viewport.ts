@@ -79,6 +79,8 @@ export class Viewport {
   private renderCost = 0
   // The last time the dust was allowed to move, and the last time it forced a repaint.
   private dustDue = 0
+  /** Short grace window in which the last known busy state still forces full-rate frames. */
+  private busyUntil = 0
   private motesAt = 0
 
   constructor(
@@ -489,8 +491,11 @@ export class Viewport {
     const dirty =
       game.version !== this.lastVersion || this.textureVersion !== maps.version || this.lastRevision !== game.revision
     if (moving || this.lastMotion > this.last || (game.panel === 'controls' && dirty)) this.motionUntil = time + 340
+    // Sticky for the frame: `lights.busy` is only recomputed inside `lights.update`, which the
+    // throttle below can skip, so remembering it lets a running fade keep its frames.
     const flashing = this.lights.busy
-    const quick = time < this.motionUntil || flashing
+    if (flashing) this.busyUntil = time + 120
+    const quick = time < this.motionUntil || flashing || time < this.busyUntil
     if (game.ready && game.paused && game.panel !== 'controls') {
       game.ambience(silent, !game.w.day)
       return
@@ -532,13 +537,13 @@ export class Viewport {
       this.motes.position.set(Math.sin(time * 0.000069) * 0.51, Math.cos(time * 0.00013) * 0.19, 0)
       this.dustDue = time + (this.software ? 90 : 33)
     }
-    this.lights.update(time / 1000, this.camera, Math.min(5, elapsed))
+    this.lights.update(time / 1000, this.camera, Math.min(5, elapsed), elapsed)
     this.renderer.toneMappingExposure = this.lights.exposure
     game.ambience(this.lights.sound, !game.w.day)
     this.lastVersion = game.version
     // Everything that can change the picture is folded into one key. While the key stays the same
     // the previous frame stays on screen, so a still workshop costs no GPU time at all.
-    const animated = flashing || !!this.preview || !!game.route
+    const animated = flashing || time < this.busyUntil || !!this.preview || !!game.route
     const key = [
       this.updated,
       game.w.day,

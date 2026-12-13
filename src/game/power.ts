@@ -57,9 +57,18 @@ export function solve(w: World): Circuit {
     if (e.fault) continue
     const multi = e.channels.length > 1,
       key = multi ? id + arrival : id
-    if ((seen.get(key) ?? -1) >= feed.power) continue
-    seen.set(key, feed.power)
-    if (!feeds.has(id) || feeds.get(id)!.power < feed.power) feeds.set(id, feed)
+    // A node keeps the *best* supply it receives, but a dimmed path is a distinct supply: a
+    // fixture fed both directly and through a dimmer is still on that dimmer, so the dimmed feed
+    // must win even though its power is lower. Otherwise the dimmer silently disappears.
+    if (feed.dimmed && !feeds.get(id)?.dimmed) {
+      seen.set(key, feed.power)
+      feeds.set(id, feed)
+    } else if (feed.dimmed === !!feeds.get(id)?.dimmed) {
+      if ((seen.get(key) ?? -1) >= feed.power) continue
+      seen.set(key, feed.power)
+      if (!feeds.has(id) || feeds.get(id)!.power < feed.power) feeds.set(id, feed)
+    } else if ((seen.get(key) ?? -1) >= feed.power) continue
+    else seen.set(key, feed.power)
     if (s.kind === 'fixture') continue
     for (const target of nodes.get(id)!) {
       if (target.id === feed.source) continue
@@ -103,16 +112,13 @@ export function solve(w: World): Circuit {
       // A lamp in a mismatched fixture still runs, at whatever the gear can actually do to it.
       const verdict = lamp && gear ? judge(s, specs[gear.sku], specs[lamp.sku], starter ? specs[starter.sku] : undefined) : undefined
       if (!issue && verdict && !verdict.strike) issue = verdict.fit === 'cold' ? 'Starter will not strike' : 'No striking circuit'
-      // A lamp of the wrong type or length is not a supply mismatch: it still lights, just badly.
-      const shape = verdict?.fit === 'underheat' ? 0.82 : 1
-      const mismatched = !!verdict && verdict.fit !== 'good' && verdict.fit !== 'underheat' && !issue
       units.push({
         lamp,
         gear,
         starter,
         issue,
         // The drive is the supply, shaped by the mismatch: a weak choke cannot sustain a full arc.
-        drive: !issue && feed ? feed.power * shape * (mismatched ? Math.min(1.35, verdict.drive) : 1) : 0,
+        drive: !issue && feed ? feed.power * Math.min(1.35, verdict?.drive ?? 1) : 0,
         fit: verdict?.fit,
         heat: verdict?.heat ?? 0,
         why: verdict && verdict.fit !== 'good' ? verdict.why : undefined,
@@ -139,6 +145,12 @@ export interface Glow {
   tint: number
   /** A starter contact opened during this step. */
   click: boolean
+  /**
+   * Phosphor afterglow, 0..1. Persists after the discharge stops and decays over a couple of
+   * seconds; it is what you see on the glass after the switch is thrown, never something that
+   * can relight a lamp at the end of its life.
+   */
+  after: number
 }
 export type Phase = 'off' | 'glow' | 'preheat' | 'flash' | 'spread' | 'run' | 'lockout'
 
@@ -167,7 +179,13 @@ export class LampSim {
   strike = 0
   /** Set while a strike has failed, so the flash sound fires once. */
   fail = 0
-  readonly out: Glow = { intensity: 0, fill: 0, swirl: 0, ends: [0, 0], starter: 0, tint: 1, click: false }
+  readonly out: Glow = { intensity: 0, fill: 0, swirl: 0, ends: [0, 0], starter: 0, tint: 1, click: false, after: 0 }
+  /**
+   * Phosphor afterglow. Triphosphor lamps decay in well under a second; the old halophosphate
+   * coatings linger for several seconds, which is why an old tube keeps a faint ghost after the
+   * switch. It is fed only by light that actually came off the arc.
+   */
+  after = 0
   /** Lit fraction used by the last step, for sound and tests. */
   fill = 0
   private clock = 0
@@ -209,14 +227,19 @@ export class LampSim {
       this.begin('off')
       this.tries = 0
       this.fill = 0
-      this.cathode -= this.cathode * ease(0.5)
+      // A dead lamp cannot glow: the arc does not exist, so there is nothing to pump the coating.
+      this.cathode -= this.cathode * ease(1.4)
       this.warm -= this.warm * ease(1 / 50)
       this.bimetal -= this.bimetal * ease(0.4)
       o.intensity = o.fill = o.swirl = o.starter = 0
       o.tint = 1 - this.warm
+      // Feed nothing: with no arc there is nothing to pump the coating, so it only fades.
+      this.after = this.decay(dt, 0)
+      o.after = this.after
       // Electrodes stay dull red for a moment after the arc is interrupted.
-      o.ends[0] = o.ends[1] = Math.max(0, this.cathode - 0.62) * 1.2
-      this.busy = this.cathode > 0.62
+      // Only the last of the heat shows, and only while the coil is still cooling.
+      o.ends[0] = o.ends[1] = Math.max(0, this.cathode - 0.72) * 1.6
+      this.busy = this.cathode > 0.62 || this.after > 0.004
       return o
     }
     const lamp = run.lamp,
@@ -227,6 +250,11 @@ export class LampSim {
       wear = run.gear.age,
       stAge = run.starter?.age ?? 0,
       tired = Math.max(age, wear, stAge)
+    // Every maker builds the cathode and the coating differently. These four numbers are the
+    // engineering signature of the lamp and are used throughout the start-up and ageing model.
+    const brand = spec.brand,
+      ease2 = brand?.strike ?? 1,
+      speed = brand?.warm ?? 1
     const magnetic = b.kind === 'magnetic',
       pre = usesStarter(b),
       eol = age > 0.91 && !reduced
@@ -282,7 +310,8 @@ export class LampSim {
               0.2 * this.warm -
               0.25 * Math.max(0, age - 0.5) -
               0.2 * wear +
-              (timed ? 0.35 : 0)
+              (timed ? 0.35 : 0) +
+              (ease2 - 1) * 0.6
             if (eol) chance = 0.8
             if (this.rnd() < chance) this.begin('spread', 0.12)
             else {
@@ -308,7 +337,8 @@ export class LampSim {
       case 'run':
         this.fill = 1
         this.cathode += (0.85 - this.cathode) * ease(3)
-        this.warm += (1 - this.warm) * ease(1 / (spec.tube === 'T5' ? 24 : 16))
+        // A maker's lamp reaches its colour in its own time: Osram fast, Narva and Toshiba slow.
+        this.warm += (1 - this.warm) * ease(speed / (spec.tube === 'T5' ? 24 : 16))
         // A lamp with exhausted emitter rectifies and cannot hold the arc.
         if (eol && this.t >= this.hold) {
           if (!pre) this.tries++
@@ -317,15 +347,32 @@ export class LampSim {
         break
       case 'lockout':
         this.fill = 0
-        this.cathode -= this.cathode * ease(0.5)
+        this.cathode -= this.cathode * ease(1.4)
     }
 
+    // A protected starter or ballast has given up: there is no arc, so the tube is dark and cold,
+    // with no afterglow, however much the phase above was still carrying.
+    if (this.phase === 'lockout') {
+      this.fill = 0
+      this.after = 0
+      o.intensity = o.fill = o.swirl = o.starter = o.tint = 0
+      o.ends[0] = o.ends[1] = 0
+      o.after = 0
+      o.click = false
+      this.busy = this.cathode > 0.4
+      return o
+    }
     const cold = 1 - this.warm
     const rated =
       run.drive *
       (spec.phosphor === 'Halophosphate' ? 0.82 : spec.phosphor === 'Specialty' ? 0.7 : 1) *
+      // Lumen output for the same arc: some coatings are simply brighter.
+      (spec.brand?.light ?? 1) *
       (1 - 0.42 * age - 0.19 * wear)
-    const heat = Math.max(0, (this.cathode - 0.25) / 0.75)
+    // Cathode glow needs emitter left on the coil. Past about 80% of life the coating is mostly
+    // gone, so the ends stop glowing orange long before the lamp itself gives up.
+    const emitter = Math.max(0, 1 - Math.max(0, age - 0.72) / 0.24)
+    const heat = Math.max(0, (this.cathode - 0.25) / 0.75) * emitter
     // Output climbs as the tube wall warms and mercury vapour pressure rises.
     const steady = 1 - (spec.tube === 'T5' ? 0.5 : 0.38) * cold
     let level = 0,
@@ -385,18 +432,50 @@ export class LampSim {
               0.8,
               cold * (magnetic ? 0.45 : 0.16) + (age > 0.8 ? 0.3 : 0) + (run.drive < 0.3 ? (0.3 - run.drive) * 1.2 : 0),
             )
-        if (eol) ends = 0.75
+        // Worn electrodes glow less, not more: the emitter is what glows.
+        if (eol) ends *= 0.35
     }
     o.intensity = rated * level
     o.fill = level > 0 ? fill : 0
+    // The coating holds light only while the arc is running; a lamp that fails to strike leaves a
+    // black tube, not a glowing one. What is left then fades at the phosphor's own rate.
+    this.after = this.decay(dt, this.phase === 'run' || this.phase === 'spread' ? o.intensity : 0, spec)
     o.swirl = swirl
     o.starter = starter
     o.tint = cold
     o.ends[0] = o.ends[1] = ends
+    o.after = this.after
     // Only the cathode that has lost its emitter overheats in a failing lamp.
     if (eol && this.phase === 'run') o.ends[1 - this.side] = 0
-    this.busy = (this.phase !== 'run' && this.phase !== 'lockout') || this.t < 1.2 || (tired > 0.76 && !reduced)
+    // A lockout returned above: past that point the lamp is running or trying to.
+    this.busy =
+      this.phase !== 'run' ||
+      this.t < 1.2 ||
+      (tired > 0.76 && !reduced) ||
+      this.after > 0.004
     return o
+  }
+  /** Advance only the afterglow clock, for the part of a frame the simulation clamped away. */
+  catchUp(extra: number) {
+    if (extra <= 0) return
+    this.after *= Math.exp(-extra / (this.phosphorLife || 0.35))
+    if (this.after <= 0.01) this.after = 0
+    this.out.after = this.after
+  }
+  /** Seconds the coating holds light; set from the lamp's phosphor on every step. */
+  private phosphorLife = 0
+  /**
+   * Afterglow decay, in seconds of real time. A triphosphor lamp is dark about a second after the
+   * arc stops and a halophosphate one takes noticeably longer, but neither lingers: below one per
+   * cent of full output the phosphor is treated as dark and the value snaps to zero, so a switched
+   * lamp cannot leave a permanent glow on screen.
+   */
+  private decay(dt: number, feed: number, spec?: { phosphor?: string }) {
+    // Halophosphate coatings have a long tail; triphosphor is fast. Neither is a floor.
+    this.phosphorLife = spec?.phosphor === 'Halophosphate' ? 0.85 : spec?.phosphor === 'Specialty' ? 0.5 : 0.35
+    if (feed > this.after) this.after = Math.min(1, feed)
+    else this.after *= Math.exp(-dt / this.phosphorLife)
+    return this.after > 0.01 ? this.after : 0
   }
 }
 

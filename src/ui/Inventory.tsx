@@ -46,6 +46,9 @@ export function Inventory({ game: g }: { game: Session }) {
             }
             return [s]
           })
+          // Branded lamps first, so a shelf of tubes reads as the makers' ranges rather than
+          // starting with the unbranded reference line.
+          .sort((a, b) => Number(!!b.brand) - Number(!!a.brand) || (a.brand ? a.make.localeCompare(b.make) : 0))
           .map((s) => part(s.sku))
     return items.filter((e) => {
       const s = specs[e.sku]
@@ -54,7 +57,7 @@ export function Inventory({ game: g }: { game: Session }) {
       if (match && fixture && (!isInsert(s) || fit(fixture, s).error)) return false
       return (
         !search ||
-        `${s.name} ${s.model} ${s.style} ${s.start || ''} ${s.phosphor || ''} ${groups[s.kind]} ${detail(s)} ${s.dim ? 'dimmable' : ''} ${s.watts || ''}w ${s.ft || ''}ft`
+        `${s.name} ${s.make} ${s.model} ${s.style} ${s.start || ''} ${s.phosphor || ''} ${groups[s.kind]} ${detail(s)} ${s.dim ? 'dimmable' : ''} ${s.watts || ''}w ${s.ft || ''}ft`
           .toLowerCase()
           .includes(search)
       )
@@ -180,6 +183,7 @@ export function Inventory({ game: g }: { game: Session }) {
                     <button className="product-main" onClick={look} title={`Inspect ${s.name}`}>
                       <Viewer object={e} small className="thumb" />
                       <strong>{e.name || s.name}</strong>
+                      {s.brand && <span className="maker">{s.make} · {s.brand.code}</span>}
                       <span>{detail(s)}</span>
                       {s.phosphor && (
                         <span className="coating">

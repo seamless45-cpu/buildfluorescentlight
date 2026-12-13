@@ -21,6 +21,114 @@ export type Kind = keyof typeof groups
 export type Vec = [number, number, number]
 export type Quat = [number, number, number, number]
 export type Tube = 'T5' | 'T8' | 'T12'
+/**
+ * The lamp makers, and the engineering they are known for. Numbers are relative to a generic
+ * lamp: `arc` scales the running current, `light` the lumens for the same power, `life` the
+ * hours before the emitter is gone, `strike` how easily a cold cathode starts, `warm` how quickly
+ * the tube reaches full output, and `bias` how strongly the tube blackens at its ends.
+ */
+export interface Brand {
+  make: string
+  /** Tube families this maker builds, and the bases it uses. */
+  range: Tube[]
+  /** Engineering signature of the lamp: lower arc current runs a longer arc on the same watts. */
+  arc: number
+  light: number
+  life: number
+  strike: number
+  warm: number
+  bias: number
+  /** The model prefix used on the glass. */
+  code: string
+  /** A note shown in the inspector. */
+  note: string
+}
+export const brands: Record<string, Brand> = {
+  Lumen: {
+    make: 'Lumen',
+    range: ['T8', 'T5', 'T12'],
+    arc: 1,
+    light: 1,
+    life: 1,
+    strike: 1,
+    warm: 1,
+    bias: 1,
+    code: 'LX',
+    note: 'General-purpose triphosphor, the reference lamp',
+  },
+  Philips: {
+    make: 'Philips',
+    range: ['T8', 'T5', 'T12'],
+    arc: 0.97,
+    light: 1.06,
+    life: 1.15,
+    strike: 1.05,
+    warm: 0.95,
+    bias: 0.9,
+    code: 'TL-D',
+    note: 'High-efficacy triphosphor, long life, clean ends',
+  },
+  Osram: {
+    make: 'Osram',
+    range: ['T8', 'T5'],
+    arc: 1.03,
+    light: 1.02,
+    life: 1.1,
+    strike: 0.94,
+    warm: 0.9,
+    bias: 1.05,
+    code: 'LUMILUX',
+    note: 'Runs cooler and warms up fast, blackens a little sooner',
+  },
+  Toshiba: {
+    make: 'Toshiba',
+    range: ['T8', 'T12'],
+    arc: 1.0,
+    light: 0.99,
+    life: 1.25,
+    strike: 0.97,
+    warm: 1.1,
+    bias: 0.85,
+    code: 'FL',
+    note: 'Slow to warm, very slow to wear out',
+  },
+  Sylvania: {
+    make: 'Sylvania',
+    range: ['T8', 'T12'],
+    arc: 0.99,
+    light: 0.97,
+    life: 0.92,
+    strike: 1.12,
+    warm: 1.15,
+    bias: 1.15,
+    code: 'OCTRON',
+    note: 'Starts easily, wears visibly at the ends',
+  },
+  General: {
+    make: 'General Electric',
+    range: ['T8', 'T12'],
+    arc: 1.04,
+    light: 0.95,
+    life: 0.88,
+    strike: 1,
+    warm: 1.05,
+    bias: 1.1,
+    code: 'F',
+    note: 'Classic halophosphate workhorse, cheap and short-lived',
+  },
+  Narva: {
+    make: 'Narva',
+    range: ['T8', 'T12'],
+    arc: 0.95,
+    light: 0.94,
+    life: 1.2,
+    strike: 0.9,
+    warm: 1.2,
+    bias: 0.95,
+    code: 'LS',
+    note: 'Cold-weather lamp, hard to start but lasts',
+  },
+}
 export interface Spec {
   sku: string
   kind: Kind
@@ -49,6 +157,21 @@ export interface Spec {
   current?: number
   /** Mains current a choke is built for, in the same arbitrary units. */
   rated?: number
+  /**
+   * The design a manufacturer brought to the lamp: its base, its seating method and, for tubes,
+   * how hard the filament is driven and how efficient the coating is. Same-rated lamps from
+   * different brands are interchangeable but do not behave identically.
+   */
+  brand?: Brand
+  /** Arc current in amps for this particular tube, which differs between brands. */
+  lamp?: number
+  /**
+   * The lamp a ballast was wound or programmed for, kept on the derived variants too: `tube`/`ft`
+   * describe the rating shown in the shop, which changes with the variant, while this does not.
+   */
+  builtFor?: { tube: Tube; ft: number; watts: number }
+  /** Which brand family this part belongs to, for filtering. */
+  brandKey?: string
 }
 
 export interface Part {
@@ -84,6 +207,10 @@ function add(
   extra: Partial<Spec> = {},
 ) {
   specs[sku] = { sku, kind, name, model, style, variant, make: 'Lumen', ...extra }
+  // A ballast records the lamp it was built for the moment it is registered; variants copy it.
+  const s = specs[sku]
+  if (s.kind === 'magnetic' || s.kind === 'electronic')
+    s.builtFor = { tube: s.tube!, ft: s.ft || 4, watts: s.watts || 36 }
 }
 export const tubeDiam = { T5: 0.0159, T8: 0.0254, T12: 0.0381 }
 export const profiles: Record<Tube, Record<number, [number, number]>> = {
@@ -218,13 +345,37 @@ export function arcCurrent(s: Spec) {
   const base = { T5: 0.17, T8: 0.43, T12: 0.42 }[s.tube]
   const length = Math.pow(4 / s.ft, 0.55)
   const power = Math.pow(36 / s.watts, 0.28)
-  return base * length * power
+  // Each maker winds its cathodes and strikes its arc slightly differently; that shows up here.
+  return base * length * power * (s.brand?.arc ?? 1)
 }
-/** What a ballast will push through a tube it was not built for. */
-export function ballastCurrent(s: Spec) {
+/**
+ * What a ballast will push through a tube it was not built for.
+ *
+ * A magnetic choke is rated for one lamp: at its design current the lamp arc has just enough
+ * voltage to absorb the rest of the mains, which is what limits the current. Fit a longer tube and
+ * the arc needs more volts, so the current sags; fit a shorter one and the choke pushes too hard.
+ * The rated current is therefore the starting point, adjusted for how far the lamp is from the one
+ * the choke was wound for. An electronic ballast regulates its lamp directly and holds current
+ * across a wide range, only stalling when the lamp is far outside its class.
+ */
+export function ballastCurrent(s: Spec, tube?: Spec) {
   if (!isBallast(s)) return 0
-  if (s.kind === 'electronic') return s.current ?? (s.watts && s.ft ? arcCurrent({ ...s, tube: s.tube!, ft: s.ft }) : 0.43)
-  return s.rated ?? (s.watts && s.ft ? arcCurrent({ ...s, tube: s.tube!, ft: s.ft }) : 0.43)
+  const design = s.builtFor ?? { tube: s.tube!, ft: s.ft || 4, watts: s.watts || 36 }
+  const built = arcCurrent({ ...s, tube: design.tube, ft: design.ft, watts: design.watts })
+  const rated = (s.kind === 'electronic' ? s.current : s.rated) ?? built
+  if (!tube || !tube.tube || !tube.ft) return rated
+  // The lamp the gear was designed for: exactly rated current, no drift at all.
+  if (tube.tube === design.tube && tube.ft === design.ft) return rated
+  const want = arcCurrent(tube)
+  // How far the fitted lamp is in volts from the one the gear was built for.
+  const span = Math.log(Math.max(0.2, (tube.ft * want) / (design.ft * built)))
+  if (s.kind === 'electronic') {
+    // A programmed ballast will not drive an arc far longer than its own; a shorter lamp it can
+    // still run, at its own current, so the tube is overdriven rather than the gear refusing.
+    return span > 0.45 ? rated * Math.exp(-1.6 * (span - 0.45)) : rated
+  }
+  // Sags for a longer lamp, pushes harder for a shorter one, as the voltage balance shifts.
+  return rated * Math.exp(-0.75 * span)
 }
 const tag = (s: Spec) => {
   if (s.kind === 'tube') s.current = +(s.current ?? arcCurrent(s)).toFixed(3)
@@ -237,7 +388,22 @@ export function rated(base: Spec, tube: Tube, ft: number) {
   const sku = base.style + ':' + tube + ft
   const watts = profiles[tube][ft]?.[1]
   if (!watts || (tube === base.tube && ft === base.ft)) return base
-  if (!specs[sku]) specs[sku] = tag({ ...base, sku, ft, tube, watts, model: base.model + '-' + tube + '-' + watts })
+  if (!specs[sku]) {
+    // A variant is the same gear wound for a different lamp, so its rating changes and what it
+    // was built for moves with it. A brand's own lamp current rides along unchanged.
+    specs[sku] = tag({
+      ...base,
+      sku,
+      ft,
+      tube,
+      watts,
+      model: base.model + '-' + tube + '-' + watts,
+      builtFor: base.brand ? undefined : base.builtFor,
+      current: base.kind === 'electronic' ? base.brand?.arc ? arcCurrent({ ...base, tube, ft, watts }) : undefined : undefined,
+      rated: undefined,
+    })
+    if (!base.brand) specs[sku].builtFor = { tube, ft, watts }
+  }
   return specs[sku]
 }
 export const isBallast = (s: Spec) => s.kind === 'electronic' || s.kind === 'magnetic'
@@ -488,7 +654,69 @@ moreBuilding.forEach(([name, style, size, kind], i) =>
   add(style, kind || 'structure', name, `B-${50 + i}`, style, 50 + i, { size }),
 )
 
-for (const s of Object.values(specs)) tag(s)
+// Branded tube lines. The same lamp sizes and colours, but each maker's own engineering: arc
+// current, efficiency, life, how easily it strikes and how readily it blackens at the ends. The
+// plain series above stays as the unbranded reference, so existing saves keep their SKUs and a
+// brand lamp is only ever an addition.
+const brandColours: [string, string, string][] = [
+  ['Warm white', '#ffcc91', '830'],
+  ['Cool white', '#ebf4ff', '840'],
+  ['Neutral white', '#ffe6be', '835'],
+  ['Daylight', '#c1deff', '865'],
+  ['Bright white', '#f4f6ff', '850'],
+]
+for (const [key, brand] of Object.entries(brands)) {
+  if (key === 'Lumen') continue
+  for (const tube of brand.range) {
+    for (const ft of [2, 4, 5, 8]) {
+      if (!profiles[tube][ft]) continue
+      const watts = profiles[tube][ft][1]
+      brandColours.forEach(([name, color, code], i) => {
+        const sku = `${brand.code}-${tube}-${ft}-${i}`.toLowerCase().replace(/[^a-z0-9-]/g, '')
+        add(sku, 'tube', `${brand.make} ${tube} ${name}`, `${brand.code}${watts}W/${code}`, tube, 20 + i, {
+          tube,
+          ft,
+          watts,
+          tint: name,
+          color,
+          phosphor: 'Triphosphor',
+          internal: true,
+          make: brand.make,
+          brand,
+          brandKey: key,
+        })
+      })
+    }
+  }
+}
+// Branded ballasts and fixtures exist too: they are the same shells with the maker's name on them
+// and, for ballasts, the maker's own lamp current. Only a working set, not every combination.
+for (const [key, brand] of Object.entries(brands)) {
+  if (key === 'Lumen') continue
+  const ballast: [string, string, Kind, string, string][] = [
+    ['Electronic ballast', 'eb', 'electronic', 'Programmed', key === 'Philips' ? 'HF-Performer' : 'Electronic'],
+    ['Magnetic choke', 'mb', 'magnetic', 'Preheat', 'Choke'],
+  ]
+  ballast.forEach(([kindName, style, kind, start, model]) => {
+    const sku = `${key.toLowerCase()}-${style}`
+    add(sku, kind, `${brand.make} ${kindName}`, `${brand.code}-${model}`, style, 30, {
+      tube: 'T8',
+      ft: 4,
+      lamps: 1,
+      watts: 36,
+      start,
+      internal: true,
+      make: brand.make,
+      brand,
+      brandKey: key,
+      ...(kind === 'electronic' ? { dim: false } : {}),
+    })
+  })
+}
+for (const s of Object.values(specs)) {
+  if (isBallast(s) && !s.builtFor) s.builtFor = { tube: s.tube!, ft: s.ft || 4, watts: s.watts || 36 }
+  tag(s)
+}
 export const catalog = Object.values(specs)
 for (const s of catalog)
   if (isBallast(s) || s.kind === 'fixture') {
@@ -609,41 +837,49 @@ export interface Verdict {
   why: string
 }
 export function judge(fixture: Spec, gear: Spec | undefined, tube: Spec | undefined, starter: Spec | undefined): Verdict {
-  const need = tube?.current ?? arcCurrent(fixture.tube ? { ...fixture } : { ...fixture, tube: fixture.tube!, ft: fixture.ft! })
-  const supply = gear ? ballastCurrent(gear) : need
-  const ratio = supply / need
+  const need = tube?.current ?? arcCurrent(fixture)
+  const supply = gear ? ballastCurrent(gear, tube) : need
+  // A correctly matched pair is rated at exactly 100%, not 100.2% from repeated arithmetic: if
+  // the gear was built for this lamp size, it drives it at its rating by definition.
+  const matched = !!gear && !!tube && !!gear.builtFor && tube.tube === gear.builtFor.tube && tube.ft === gear.builtFor.ft
+  const ratio = matched ? 1 : supply / need
   const preheat = gear ? usesStarter(gear) : false
   const starterW = starter?.watts ?? fixture.watts ?? 36
   const starterMin = starter?.minW ?? 0
   const tubeW = tube?.watts ?? fixture.watts ?? 36
   const electrode = preheat ? Math.min(1, Math.max(0, ratio)) : 0.9
+  // A lamp of the wrong type or length still lights, just badly: it is not a supply mismatch, so
+  // it must not be driven down twice. Its own penalty lives in LampSim as uneven output.
+  const shape = tube && ((fixture.tube && tube.tube !== fixture.tube) || (fixture.ft && tube.ft !== fixture.ft))
   let fit: Install = 'good',
-    why = 'Within ratings',
-    lamp = false
-  if (ratio < 0.72) {
-    fit = 'weak'
-    why = `Choke pushes ${(supply * 1000).toFixed(0)} mA, tube needs ${(need * 1000).toFixed(0)} mA`
-  } else if (ratio > 1.35) {
-    fit = 'overdrive'
-    why = `Tube is being driven at ${Math.round(ratio * 100)}% of its rating`
+    why = 'Within ratings'
+  if (!shape) {
+    if (ratio < 0.72) {
+      fit = 'weak'
+      why = `Choke pushes ${(supply * 1000).toFixed(0)} mA, tube needs ${(need * 1000).toFixed(0)} mA`
+    } else if (ratio > 1.35) {
+      fit = 'overdrive'
+      why = `Tube is being driven at ${Math.round(ratio * 100)}% of its rating`
+    }
   }
-  // The wrong lamp for the channel is a real mismatch, not a note: it lights unevenly and the
-  // holders and reflector no longer line up with the arc.
-  if (tube && fixture.tube && tube.tube !== fixture.tube) {
-    lamp = true
-    why = `${tube.tube} tube in a ${fixture.tube} fitting`
-  } else if (tube && fixture.ft && tube.ft !== fixture.ft) {
-    lamp = true
-    why = `${tube.ft} ft tube in a ${fixture.ft} ft channel`
+  // A starter only exists to interrupt a magnetic choke. On electronic gear it is dead hardware:
+  // the lamp runs fine, but the player should know the part does nothing.
+  if (!preheat && starter) {
+    if (fit === 'good') fit = 'underheat'
+    why = 'Starter has no circuit to interrupt on this gear'
   }
   if (preheat && starter && (starterW < tubeW * 0.6 || starterMin > tubeW * 1.25)) {
     // A starter's bimetal is heated by the lamp current; the far ends of the range will not close.
     fit = 'cold'
     why = `Starter is rated ${starter.minW}-${starter.watts} W, this tube is ${tubeW} W`
   }
-  if (!preheat && starter) why = 'Starter has no circuit to interrupt on this gear'
-  // The wrong lamp is the more useful message, and it outranks a supply mismatch.
-  if (lamp) fit = fit === 'cold' ? 'cold' : 'underheat'
+  // The wrong tube outranks everything: it is the thing the player can see is wrong.
+  if (shape) {
+    fit = fit === 'cold' ? 'cold' : 'underheat'
+    why = tube!.tube !== fixture.tube ? `${tube!.tube} tube in a ${fixture.tube} fitting` : `${tube!.ft} ft tube in a ${fixture.ft} ft channel`
+  }
   const heat = Math.min(1, Math.max(0, (ratio - 0.9) * 1.6)) * electrode
-  return { fit, drive: Math.min(1.6, Math.max(0.25, ratio)), heat, strike: fit !== 'cold' && (!preheat || !!starter), why }
+  // The arc's own limits are narrower than the supply's: a starved lamp dims but keeps burning,
+  // and an overdriven one is clipped by what the electrodes can carry.
+  return { fit, drive: Math.min(1.35, Math.max(0.12, ratio)), heat, strike: fit !== 'cold' && (!preheat || !!starter), why }
 }

@@ -65,6 +65,8 @@ export class Illumination {
   private rev = -1
   private gridStamp = ''
   private test = 0
+  /** Last revision the lighting pass saw, so a circuit change is never throttled away. */
+  private circuitRev = -1
   private id = ''
   private t = -10
   private c = new T.Color()
@@ -162,7 +164,7 @@ export class Illumination {
     return (volumeData[i] * 0.3 + volumeData[i + 1] * 0.6 + volumeData[i + 2] * 0.1) / 63
   }
 
-  update(now: number, camera: T.Camera, dt: number) {
+  update(now: number, camera: T.Camera, dt: number, frameGap = dt) {
     const game = this.session,
       w = game.w,
       day = w.day,
@@ -174,6 +176,12 @@ export class Illumination {
     if (prune) {
       this.rev = game.revision
       this.live.clear()
+    }
+    // A change in the circuit is a change the eye must see: the frame loop throttles work while
+    // the picture is still, so mark the lighting pass busy for this frame and let the fade run.
+    if (game.revision !== this.circuitRev) {
+      this.circuitRev = game.revision
+      this.busy = true
     }
     const outdoors = ['canopy', 'empty'].includes(w.template)
     this.ambient.intensity = day ? (outdoors ? 1.8 : 0.52) : 0.17
@@ -211,6 +219,9 @@ export class Illumination {
         if (prune) this.live.add(lamp.id)
         if (retest) sim.restart()
         const g = sim.step(dt, run, reduced)
+        // Afterglow is a real-time phosphor decay, not something that should speed up when the
+        // frame rate drops. `dt` is clamped for arc stability, so top the fade up separately.
+        if (frameGap > dt + 0.02) sim.catchUp(frameGap - dt)
 
         c.set(ts.color!)
         if (ts.phosphor === 'Halophosphate') {
@@ -224,14 +235,24 @@ export class Illumination {
           c.b *= 1 - 0.03 * g.tint
         }
         // A tube that has lost its emitter runs weak and cold at the ends; the arc narrows there.
+        // The tint is a material property, so it stays with the glass; but a lamp that is not
+        // running gets no emissive light at all. A spent tube must go black, not keep a ghost.
         const spent = Math.max(0, (lamp.age - 0.45) / 0.55)
-        rig.lamp.emissive.copy(c).multiplyScalar(1 - 0.25 * spent)
-        rig.lamp.emissive.b += 0.05 * spent
+        const glowing = g.fill > 0.001 && g.intensity > 0.001
+        rig.lamp.emissive.copy(c).multiplyScalar(glowing ? 1 - 0.25 * spent : 0)
+        rig.lamp.emissive.b += glowing ? 0.05 * spent : 0
+        // The shader draws the arc; the afterglow is passed as the fourth arc channel so a lamp
+        // that has just been switched off keeps the phosphor's own fade, then goes fully dark.
         rig.arc.value.set(g.intensity * (special ? 1.56 : 3.7), g.fill, g.swirl, now % 628)
-        rig.end.value.set(g.ends[0], g.ends[1], Math.min(1, lamp.age * lamp.age * 0.94), 0)
+        rig.end.value.set(g.ends[0], g.ends[1], Math.min(1, lamp.age * lamp.age * 0.94), g.after)
         if (rig.starter) rig.starter.opacity = g.starter * (0.62 + 0.38 * Math.sin(now * 83 + rig.index * 2))
+        // Light that is going out still has to be drawn: the afterglow fade and the cooling
+        // electrodes are a visible change, and without this the loop idles and leaves a frozen
+        // glow on the glass until the next repaint.
+        if (g.after > 0.004 || g.ends[0] > 0.004 || g.ends[1] > 0.004) busy = true
         const out = g.intensity * g.fill
-        rig.halo.opacity = Math.min(0.37, out * 0.29)
+        // Halo follows the lit arc and the afterglow, but never a spent, dead lamp.
+        rig.halo.opacity = lamp.age >= 1 ? 0 : Math.min(0.37, (out + 0.34 * g.after) * 0.29)
         const gain = out * (ts.watts! / 36) * 1.81 * pass
         l.power += gain
         l.color.r += c.r * gain
@@ -274,7 +295,9 @@ export class Illumination {
           // Every start costs a little emitter, on top of burning hours.
           lamp.age = Math.min(
             1,
-            lamp.age + hours / (ts.phosphor === 'Triphosphor' ? 22000 : 10000) + (g.click ? 0.00008 : 0),
+            lamp.age +
+              (hours * (ts.brand ? 1 / ts.brand.life : 1)) / (ts.phosphor === 'Triphosphor' ? 22000 : 10000) +
+              (g.click ? 0.00008 : 0),
           )
           if (run.gear) run.gear.age = Math.min(1, run.gear.age + hours / (35000 * specs[run.gear.sku].lamps!))
           if (run.starter) run.starter.age = Math.min(1, run.starter.age + hours / 16500)

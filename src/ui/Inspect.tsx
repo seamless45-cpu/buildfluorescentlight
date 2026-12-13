@@ -56,6 +56,12 @@ export function info(s: Spec, object: Part) {
       s.kind === 'starter' ? 'Solid state' : s.kind === 'safety' ? 'Protected glow' : 'Glow discharge'
   } else if (s.kind === 'tube') {
     entries['Lamp'] = `${s.tube} / ${s.watts} W`
+    if (s.brand) {
+      // The maker's engineering signature, in the words the simulator actually uses.
+      entries['Design'] = s.brand.note
+      entries['Arc current'] = `${Math.round((s.current ?? 0) * 1000)} mA`
+      entries['Rated life'] = `${Math.round(((s.phosphor === 'Triphosphor' ? 22000 : 10000) * s.brand.life) / 1000)} kh`
+    }
     entries['Length'] = `${s.ft} ft (${Math.round(length(s) * 1000)} mm)`
     entries['Diameter'] = (tubeDiam[s.tube!] * 1000).toFixed(1) + ' mm'
     entries['Color'] = s.tint!

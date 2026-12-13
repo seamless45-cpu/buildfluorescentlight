@@ -431,6 +431,14 @@
   width: 7px;
   border-radius: 50%;
 }
+.product-main .maker {
+  align-self: flex-start;
+  margin-top: -4px;
+  font-size: 0.72em;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #9fb4c4;
+}
 .product-actions {
   display: flex;
   border-top: 1px solid #ffffff12;
