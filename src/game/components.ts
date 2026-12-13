@@ -43,25 +43,9 @@ export interface Maker {
   code: string
   /** One line for the shop: what this maker is known for. */
   note: string
-  /** True for the generic reference line the catalog is built around. */
-  house?: boolean
 }
 
 export const makers: Maker[] = [
-  {
-    key: 'Lumen',
-    make: 'Lumen',
-    range: ['tube', 'magnetic', 'electronic', 'starter', 'holder', 'block'],
-    arc: 1,
-    light: 1,
-    life: 1,
-    strike: 1,
-    warm: 1,
-    bias: 1,
-    code: 'LX',
-    note: 'House reference line: mid-range triphosphor, mid-range gear',
-    house: true,
-  },
   {
     key: 'Philips',
     make: 'Philips',
@@ -212,29 +196,6 @@ export interface TubeLine {
  */
 export const tubeLines: TubeLine[] = [
   {
-    maker: 'Lumen',
-    family: 'Reference',
-    phosphor: 'Triphosphor',
-    colours: [
-      ['Warm white', '#ffcc91', '830'],
-      ['Cool white', '#ebf4ff', '840'],
-      ['Neutral white', '#ffe6be', '835'],
-      ['Daylight', '#c1deff', '865'],
-    ],
-    hours: 15000,
-    starts: 15000,
-    maintain: 0.95,
-    sizes: [
-      ['T8', 2],
-      ['T8', 4],
-      ['T8', 5],
-      ['T8', 8],
-      ['T5', 4],
-      ['T12', 4],
-    ],
-    note: 'House reference triphosphor: the lamp every other line is compared with',
-  },
-  {
     maker: 'Philips',
     family: 'TL-D Super 80',
     phosphor: 'Triphosphor',
@@ -252,6 +213,7 @@ export const tubeLines: TubeLine[] = [
       ['T8', 5],
       ['T8', 2],
       ['T5', 4],
+      ['T8', 8],
     ],
     note: 'TL-D Super 80: the reference European triphosphor, 15 000 h on programmed gear',
   },
@@ -306,6 +268,7 @@ export const tubeLines: TubeLine[] = [
       ['T8', 4],
       ['T8', 5],
       ['T5', 4],
+      ['T8', 8],
     ],
     note: 'LUMILUX: fast to full colour, strong on 840 and 865',
   },
@@ -342,6 +305,7 @@ export const tubeLines: TubeLine[] = [
       ['T8', 4],
       ['T8', 5],
       ['T12', 4],
+      ['T8', 8],
     ],
     note: 'OCTRON: easy to strike, and blackens at the ends earlier than the others',
   },
@@ -361,6 +325,8 @@ export const tubeLines: TubeLine[] = [
       ['T12', 4],
       ['T12', 8],
       ['T8', 4],
+      ['T5', 5],
+      ['T5', 2],
     ],
     note: 'F-Prima: the classic halophosphate T12, cheap and dimming fast',
   },
@@ -378,6 +344,8 @@ export const tubeLines: TubeLine[] = [
     sizes: [
       ['T8', 4],
       ['T8', 5],
+      ['T12', 5],
+      ['T12', 2],
     ],
     note: 'F-Polylux: the triphosphor replacement for the old F40T12',
   },
@@ -418,23 +386,20 @@ export interface BallastLine {
 export const ballastLines: BallastLine[] = [
   // Magnetic chokes. A choke is a lump of iron and copper: its loss barely changes between makers,
   // but its construction decides how loudly it hums and how well it holds a worn lamp.
-  { maker: 'Lumen', family: 'Reference choke', kind: 'magnetic', start: 'Preheat', loss: 5.5, model: 'BTA-LX', sizes: [['T8', 4], ['T8', 2], ['T12', 4], ['T12', 2]], note: 'House reference choke: 1.1 H, 36 Ω, an honest 5.5 W of iron loss' },
-  { maker: 'Philips', family: 'BTA', kind: 'magnetic', start: 'Preheat', loss: 5.2, model: 'BTA', sizes: [['T8', 4], ['T8', 5], ['T12', 4]], note: 'Philips BTA: tightly wound, runs quiet, holds a tired lamp well' },
+  { maker: 'Philips', family: 'BTA', kind: 'magnetic', start: 'Preheat', loss: 5.2, model: 'BTA', sizes: [['T8', 4], ['T8', 5], ['T8', 2], ['T12', 4]], note: 'Philips BTA: tightly wound, runs quiet, holds a tired lamp well' },
   { maker: 'Osram', family: 'Vorschaltgerät', kind: 'magnetic', start: 'Preheat', loss: 5.7, model: 'VS', sizes: [['T8', 4], ['T12', 4], ['T12', 8]], note: 'Osram magnetic gear: a little more loss, and it hums' },
-  { maker: 'Sylvania', family: 'Magnetic choke', kind: 'magnetic', start: 'Preheat', loss: 5.9, model: 'MAG', sizes: [['T8', 4], ['T12', 4]], note: 'Sylvania choke: cheap iron, louder as it ages' },
+  { maker: 'Sylvania', family: 'Magnetic choke', kind: 'magnetic', start: 'Preheat', loss: 5.9, model: 'MAG', sizes: [['T8', 4], ['T8', 2], ['T12', 4], ['T12', 2], ['T12', 5]], note: 'Sylvania choke: cheap iron, louder as it ages' },
   { maker: 'General Electric', family: 'Magnetic choke', kind: 'magnetic', start: 'Preheat', loss: 6.1, model: 'GE-M', sizes: [['T12', 4], ['T8', 4]], note: 'GE magnetic ballast: the old F40 workhorse' },
   { maker: 'Helvar', family: 'EL', kind: 'magnetic', start: 'Preheat', loss: 5, model: 'EL', sizes: [['T8', 4], ['T8', 5], ['T12', 4]], note: 'Helvar EL series: quietest of the chokes, best regulation' },
-  { maker: 'Lumen', family: 'Reference rapid', kind: 'magnetic', start: 'Rapid', loss: 6.5, model: 'RS-LX', sizes: [['T8', 4], ['T8', 8], ['T12', 8]], note: 'Rapid-start magnetic: cathode windings, no starter' },
   { maker: 'General Electric', family: 'Rapid Start', kind: 'magnetic', start: 'Rapid', loss: 6.8, model: 'RS', sizes: [['T8', 4], ['T12', 8]], note: 'GE Rapid Start: 3.6 V cathode heating, strikes on a cold night' },
   { maker: 'Sylvania', family: 'Rapid Start', kind: 'magnetic', start: 'Rapid', loss: 6.6, model: 'RS-SY', sizes: [['T8', 4], ['T8', 5]], note: 'Sylvania rapid start: soft strike, heavy cathode load' },
   // Electronic. These are the ones whose product names people know, and whose starting behaviour
   // is genuinely different: programmed, warm, soft, instant.
-  { maker: 'Lumen', family: 'Reference HF', kind: 'electronic', start: 'Programmed', loss: 3.2, model: 'HF-LX', sizes: [['T8', 4], ['T8', 5], ['T5', 4]], note: 'House reference electronic gear: programmed 1.5 s preheat' },
-  { maker: 'Philips', family: 'HF-Performer', kind: 'electronic', start: 'Programmed', loss: 3, model: 'HF-P', sizes: [['T8', 4], ['T8', 5], ['T5', 4]], note: 'Philips HF-Performer: programmed start, 100 kHz, dimmable versions exist' },
+  { maker: 'Philips', family: 'HF-Performer', kind: 'electronic', start: 'Programmed', loss: 3, model: 'HF-P', sizes: [['T8', 4], ['T8', 5], ['T8', 8], ['T5', 4], ['T5', 5], ['T5', 2], ['T12', 4]], note: 'Philips HF-Performer: programmed start, 100 kHz, dimmable versions exist' },
   { maker: 'Philips', family: 'HF-Matchbox', kind: 'electronic', start: 'Instant', loss: 2.6, model: 'HF-M', sizes: [['T8', 4], ['T5', 4]], note: 'HF-Matchbox: compact instant-start gear, hard on the cathodes' },
-  { maker: 'Osram', family: 'QUICKTRONIC', kind: 'electronic', start: 'Programmed', loss: 3.1, model: 'QT', sizes: [['T8', 4], ['T8', 5], ['T5', 4]], note: 'Osram QUICKTRONIC: fast warm start, 45 kHz' },
+  { maker: 'Osram', family: 'QUICKTRONIC', kind: 'electronic', start: 'Programmed', loss: 3.1, model: 'QT', sizes: [['T8', 4], ['T8', 5], ['T8', 8], ['T5', 4], ['T5', 5], ['T5', 2]], note: 'Osram QUICKTRONIC: fast warm start, 45 kHz' },
   { maker: 'Osram', family: 'QUICKTRONIC IN', kind: 'electronic', start: 'Instant', loss: 2.8, model: 'QT-IN', sizes: [['T8', 4], ['T5', 4]], note: 'QUICKTRONIC Instant: cold strike, cheapest gear, shortest lamp life' },
-  { maker: 'Tridonic', family: 'PC TOP', kind: 'electronic', start: 'Programmed', loss: 2.9, model: 'PC', sizes: [['T8', 4], ['T8', 5], ['T5', 4]], note: 'Tridonic PC TOP: 1.5 s gentle preheat, EEI A2, kindest to the lamp' },
+  { maker: 'Tridonic', family: 'PC TOP', kind: 'electronic', start: 'Programmed', loss: 2.9, model: 'PC', sizes: [['T8', 4], ['T8', 5], ['T5', 4], ['T5', 2], ['T12', 4], ['T12', 5], ['T12', 2]], note: 'Tridonic PC TOP: 1.5 s gentle preheat, EEI A2, kindest to the lamp' },
   { maker: 'Tridonic', family: 'PC Dim', kind: 'electronic', start: 'Programmed', loss: 3.4, model: 'PCD', sizes: [['T8', 4], ['T5', 4]], dim: true, note: 'Tridonic PC Dim: dimming programmed gear, down to 3 %' },
   { maker: 'Helvar', family: 'EL-i', kind: 'electronic', start: 'Programmed', loss: 3.3, model: 'EL-i', sizes: [['T8', 4], ['T8', 5]], note: 'Helvar EL-i: quiet, dimmable, programmed' },
 ]
@@ -456,7 +421,6 @@ export interface StarterLine {
 }
 
 export const starterLines: StarterLine[] = [
-  { maker: 'Lumen', family: 'Reference glow', kind: 'glow', minW: 4, maxW: 65, close: 0.55, limit: Infinity, model: 'GS-10', note: 'House reference glow starter: closes, preheats, opens, repeats' },
   { maker: 'Philips', family: 'S2', kind: 'glow', minW: 4, maxW: 22, close: 0.5, limit: Infinity, model: 'S2', note: 'Philips S2: the small glow bottle for 4-22 W lamps' },
   { maker: 'Philips', family: 'S10', kind: 'glow', minW: 14, maxW: 65, close: 0.6, limit: Infinity, model: 'S10', note: 'Philips S10: the universal 14-65 W glow starter' },
   { maker: 'Philips', family: 'S12', kind: 'glow', minW: 30, maxW: 125, close: 0.7, limit: Infinity, model: 'S12', note: 'Philips S12: the big can for 40 W T12 and 125 W lamps' },
@@ -486,13 +450,23 @@ export interface HolderLine {
 }
 
 export const holderLines: HolderLine[] = [
-  { maker: 'Lumen', family: 'Reference holder', style: 'socket', amps: 2, ohm: 0.02, model: 'G13-LX', note: 'House reference G13 holder: spring contacts, 2 A' },
   { maker: 'BJB', family: 'G13 26.431', style: 'socket', amps: 2, ohm: 0.015, model: '26.431', note: 'BJB 26.431: the standard European G13 holder, push-wire terminals' },
   { maker: 'BJB', family: 'G13 26.406', style: 'socket', amps: 2, ohm: 0.02, model: '26.406', note: 'BJB 26.406: side-entry holder with a lamp lock' },
   { maker: 'Vossloh-Schwabe', family: 'G13 156', style: 'socket', amps: 2, ohm: 0.018, model: '156', note: 'Vossloh-Schwabe 156: fixture-trade G13, screw fixing' },
   { maker: 'BJB', family: 'Terminal 2-pole', style: 'block', amps: 16, ohm: 0.01, model: 'BJB-2', note: 'BJB 2-pole terminal block: loop-in, loop-out' },
   { maker: 'Vossloh-Schwabe', family: 'Terminal 3-pole', style: 'block', amps: 16, ohm: 0.01, model: 'VS-3', note: 'Vossloh-Schwabe 3-pole terminal: live, neutral and earth in one block' },
 ]
+
+/**
+ * Not everything in a housing is a branded product, and that is deliberate.
+ *
+ * A batten ships with a lamp holder, a terminal block, a bracket, a reflector and a starter base
+ * as part of the metalwork: they are not sold separately and have no maker's name on them. Those
+ * stay as the generic subassemblies below (`socket`, `block`, `bracket`, `base`, `reflect`,
+ * `cover`), which is what the trade calls the furniture of the fitting. Every part a player can
+ * choose from the shop *as a part* is branded and is defined here.
+ */
+export const subassemblies = ['socket', 'block', 'bracket', 'base', 'reflect', 'cover']
 
 /**
  * The manufacturer's rated behaviour, looked up from the part that carries it. The game keeps its

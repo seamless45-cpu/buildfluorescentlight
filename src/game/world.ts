@@ -1,5 +1,21 @@
 import { Euler, Quaternion, Vector3 } from 'three'
-import { type Vec, type Quat, type Part, specs, uid, part, insert, bySlot, isBallast } from './catalog'
+import {
+  type Vec,
+  type Quat,
+  type Part,
+  specs,
+  uid,
+  part,
+  insert,
+  bySlot,
+  isBallast,
+  gearFor,
+  profiles,
+  starterFor,
+  usesStarter,
+  type Tube,
+  tubeFor,
+} from './catalog'
 
 export interface Link {
   id: string
@@ -122,7 +138,7 @@ export function createWorld(template = 'shop', name?: string): World {
     stash: [],
     player: spawn(template),
     day: true,
-    held: part('T8-4-0-0'),
+    held: part('line-philips-tl-dsuper80-t8-4-840'),
     updated: Date.now(),
   }
   const add = (sku: string, p: Vec, q: Quat = orientations(), size?: Vec, finish?: string) => {
@@ -239,7 +255,16 @@ export function createWorld(template = 'shop', name?: string): World {
     add('locker', [5.57, 0, 6.3], right)
     add('table', [-2.01, 0, 7.87], back)
     add('shutter', [0.28, 1.59, 8.82], back, [3.48, 3.18, 0.16])
-    for (const [i, sku] of ['twin', 'choke', 'st0', 'st0', 'T8-4-0-0', 'ctrl0', 'ctrl10', 'junction'].entries()) {
+    for (const [i, sku] of [
+      'twin',
+      'gear-philips-bta-t8-4',
+      'can-philips-s10',
+      'can-philips-s10',
+      'line-philips-tl-dsuper80-t8-4-840',
+      'ctrl0',
+      'ctrl10',
+      'junction',
+    ].entries()) {
       add(
         sku,
         [-2.12 + [0, 0.68, 0.89, 0.98, 0, -0.37, -0.49, -0.64][i], 0.782, i === 4 ? 8.08 : i === 0 ? 7.83 : 7.62],
@@ -331,15 +356,25 @@ export function createWorld(template = 'shop', name?: string): World {
     [dial.p[0] + 0.1, h - 0.45, dial.p[2]],
   ])
   function lamp(sku: string, at: Vec, rot: Quat = down, temperature = 0) {
-    const e = add(sku, at, rot),
-      f = specs[sku]
+    // A housing name may carry a size suffix — `pendant:T88` is a pendant fitted for a T8, 8 ft —
+    // which overrides the profile's own lamp.
+    const [base, size] = sku.split(':'),
+      f = size ? { ...specs[base], tube: size.slice(0, size.search(/\d/)) as Tube, ft: Number(size.slice(size.search(/\d/))) } : specs[base]
+    const e = add(base, at, rot)
     if (at[1] < h - 0.36 && at[1] > 2.7) e.finish = 'suspended:' + String(h - at[1] - 0.08)
-    for (let i = 0; i < f.lamps!; i++) {
-      if (i % 2 === 0) {
-        const key = (f.lamps === 1 ? 'es' : 'ed') + (f.tube === 'T8' && f.ft === 4 ? '' : ':' + f.tube + f.ft)
-        insert(e, part(key), i)
-      }
-      insert(e, part(`${f.tube}-${f.ft}-${temperature}-0`), i)
+    // Real parts, chosen from the branded catalogue: a ballast built for this lamp size (dimmable
+    // on the even lamps of a multi-lamp housing, as a template would be wired) and a matching tube.
+    const lamps = f.lamps!
+    for (let i = 0; i < lamps; i++) {
+      const ballast = i % 2 === 0 && lamps > 1 ? gearFor(f.tube!, f.ft!, 'Programmed') : i === 0 ? gearFor(f.tube!, f.ft!) : undefined
+      const tube = tubeFor(f.tube!, f.ft!, temperature)
+      if (ballast) insert(e, part(ballast), i)
+      // A preheat choke cannot start a lamp without its can, and a housing that ships one must ship
+      // both. Every other starting method needs no can at all.
+      const gearSpec = ballast ? specs[ballast] : undefined
+      if (gearSpec && gearSpec.start === 'Preheat' && usesStarter(gearSpec))
+        insert(e, part(starterFor(profiles[f.tube!][f.ft!][1])!), i)
+      if (tube) insert(e, part(tube), i)
     }
     wire(branch, e, [[at[0], h - 0.42, at[2]]])
     return e
@@ -354,8 +389,8 @@ export function createWorld(template = 'shop', name?: string): World {
     lamp('twin', [x - 0.06, 2.31, 0.73], right)
     lamp('exit', [-4.67, 2.62, 8.775], back)
     const bare = add('single', [-1.17, 1.06, front + 0.06])
-    insert(bare, part('choke'), 0)
-    insert(bare, part('st0'), 0)
+    insert(bare, part('gear-philips-bta-t8-4'), 0)
+    insert(bare, part('can-philips-s10'), 0)
     const independent = add('ctrl0', [-2.13, 1.12, front + 0.01])
     wire(
       source,

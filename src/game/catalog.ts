@@ -185,44 +185,6 @@ export const profiles: Record<Tube, Record<number, [number, number]>> = {
   T12: { 2: [0.59, 20], 4: [1.2, 40], 5: [1.5, 65], 8: [2.37, 100] },
 }
 export const length = (s: Spec) => profiles[s.tube!][s.ft!][0]
-export const temperatures = [
-  ['Cool white', '4000K', '#ebf4ff', '840'],
-  ['Warm white', '3000K', '#ffcc91', '830'],
-  ['Neutral white', '3500K', '#ffe6be', '835'],
-  ['Daylight', '6500K', '#c1deff', '865'],
-  ['Rose', 'Pink', '#ff72b1', '015'],
-  ['Arctic blue', 'Blue', '#5d89ff', '018'],
-  ['Mint', 'Green', '#55ffa0', '017'],
-]
-for (const type of ['T8', 'T5', 'T12'] as Tube[]) {
-  for (const ft of [4, 2, 5, 8]) {
-    if (!profiles[type][ft]) continue
-    const watts = profiles[type][ft][1]
-    temperatures.forEach(([name, tint, color, code], i) => {
-      const options = i > 3 ? ['Specialty'] : type === 'T5' ? ['Triphosphor'] : ['Triphosphor', 'Halophosphate']
-      options.forEach((phosphor, k) =>
-        add(
-          `${type}-${ft}-${i}-${k}`,
-          'tube',
-          `${type} ${name}`,
-          `F${watts}${type}/${k ? '6' + code.slice(1) : code}`,
-          type,
-          i,
-          {
-            tube: type,
-            ft,
-            watts,
-            tint,
-            color,
-            phosphor,
-            internal: true,
-          },
-        ),
-      )
-    })
-  }
-}
-
 // A profile controls the metalwork, in addition to the lamp pitch and the optical stack.
 const fixtures: [string, string, number, number, Tube, number, boolean?][] = [
   ['Twin batten', 'twin', 2, 4, 'T8', 0.153],
@@ -265,40 +227,6 @@ fixtures.forEach(([name, style, lamps, ft, tube, width, cover], i) => {
     cover,
     internal: true,
     watts: profiles[tube][ft][1],
-  })
-})
-
-const ballastTypes: [string, string, string, number, number, Tube, boolean?][] = [
-  ['Magnetic choke', 'choke', 'Preheat', 1, 4, 'T8'],
-  ['Copper wound', 'copper', 'Preheat', 1, 4, 'T8'],
-  ['Iron core', 'iron', 'Preheat', 1, 4, 'T12'],
-  ['Compact preheat', 'compact', 'Preheat', 1, 2, 'T8'],
-  ['Rapid-start magnetic', 'rapid', 'Rapid', 2, 4, 'T12'],
-  ['Instant-start magnetic', 'instant', 'Instant', 1, 8, 'T12'],
-  ['High power factor', 'hpf', 'Preheat', 1, 5, 'T8'],
-  ['Single-lamp magnetic', 'one', 'Preheat', 1, 5, 'T12'],
-  ['Twin-lamp magnetic', 'two', 'Preheat', 2, 4, 'T8'],
-  ['Instant-start electronic', 'ei', 'Instant', 1, 4, 'T8'],
-  ['Rapid-start electronic', 'er', 'Rapid', 2, 4, 'T8'],
-  ['Programmed-start', 'ep', 'Programmed', 1, 4, 'T5'],
-  ['Electronic preheat', 'eh', 'Soft preheat', 1, 2, 'T8'],
-  ['Dimmable electronic', 'ed', 'Programmed', 2, 4, 'T8', true],
-  ['Multi-lamp electronic', 'em', 'Instant', 4, 4, 'T8'],
-  ['High frequency', 'ef', 'High frequency', 1, 5, 'T5'],
-  ['Single-lamp dimmable', 'es', 'Rapid', 1, 4, 'T8', true],
-]
-ballastTypes.forEach(([name, style, start, lamps, ft, tube, dim], i) => {
-  const watts = profiles[tube][ft][1],
-    elec = i >= 9
-  add(style, elec ? 'electronic' : 'magnetic', name, `${elec ? 'HF' : 'EC'}${i + 11}-${lamps}${watts}`, style, i, {
-    tube,
-    ft,
-    lamps,
-    watts,
-    start,
-    dim,
-    internal: true,
-    make: ['Lumen', 'Solen', 'Kern'][i % 3],
   })
 })
 
@@ -380,18 +308,6 @@ export const isBuilding = (s: Spec) => s.kind === 'structure' || s.kind === 'fur
 export const isNode = (s: Spec) => ['power', 'fixture', 'junction', 'switch', 'dimmer'].includes(s.kind)
 export const usesStarter = (s: Spec) => s.kind === 'magnetic' && s.start === 'Preheat'
 
-const starters: [string, Kind, number, number, string, string][] = [
-  ['Glow-bottle starter', 'glow', 4, 65, '#fafaf2', 'GS-10'],
-  ['Cylindrical starter', 'glow', 4, 22, '#e3dcc1', 'ST-2'],
-  ['Replaceable glow', 'glow', 30, 125, '#c5dbe2', 'L-16'],
-  ['Safety starter', 'safety', 18, 65, '#e06137', 'SX-65'],
-  ['Safety cutout XL', 'safety', 35, 125, '#dfbb3b', 'SX-12'],
-  ['Electronic starter', 'starter', 18, 58, '#4889d3', 'ES-58'],
-  ['Universal electronic', 'starter', 4, 125, '#308977', 'UNI-12'],
-]
-starters.forEach(([name, kind, minW, watts, color, model], i) =>
-  add('st' + i, kind, name, model, 'st' + i, i, { watts, minW, color, internal: true, make: i % 2 ? 'Kern' : 'Lumen' }),
-)
 const controls: [string, number][] = [
   ['Single-gang', 1],
   ['Double-gang', 2],
@@ -481,44 +397,6 @@ building.forEach(([name, style, size, kind], i) =>
 )
 
 // Expansion range. Registered after the original catalog so existing saves keep their SKUs.
-const moreTints: [string, string, string, string, boolean][] = [
-  ['Extra warm', '2700K', '#ffb86b', '827', false],
-  ['Bright white', '5000K', '#f4f6ff', '850', false],
-  ['Sky white', '8000K', '#b5d2ff', '880', false],
-  ['Blacklight', 'UV-A', '#5b2dff', 'BLB', true],
-  ['Red', 'Red', '#ff3b30', 'R60', true],
-  ['Amber', 'Yellow', '#ffc233', 'Y62', true],
-  ['Grow light', 'Plant', '#ff5fd0', 'GRO', true],
-  ['Actinic', 'Actinic', '#4b6bff', 'A03', true],
-]
-for (const type of ['T8', 'T5', 'T12'] as Tube[]) {
-  for (const ft of [4, 2, 5, 8]) {
-    if (!profiles[type][ft]) continue
-    const watts = profiles[type][ft][1]
-    moreTints.forEach(([name, tint, color, code, special], j) => {
-      const options = special ? ['Specialty'] : type === 'T5' ? ['Triphosphor'] : ['Triphosphor', 'Halophosphate']
-      options.forEach((phosphor, k) =>
-        add(
-          `${type}-${ft}-${7 + j}-${k}`,
-          'tube',
-          `${type} ${name}`,
-          `F${watts}${type}/${k ? '6' + code.slice(1) : code}`,
-          type,
-          7 + j,
-          {
-            tube: type,
-            ft,
-            watts,
-            tint,
-            color,
-            phosphor,
-            internal: true,
-          },
-        ),
-      )
-    })
-  }
-}
 const moreFixtures: [string, string, number, number, Tube, number, boolean?][] = [
   ['Hanging shop light', 'shoplight', 2, 4, 'T8', 0.23],
   ['Wire-guard striplight', 'caged', 2, 4, 'T8', 0.17, true],
@@ -540,46 +418,6 @@ moreFixtures.forEach(([name, style, lamps, ft, tube, width, cover], i) =>
     cover,
     internal: true,
     watts: profiles[tube][ft][1],
-  }),
-)
-// The last number selects the shared housing proportions; each series adds its own hardware.
-const moreBallasts: [string, string, Kind, string, number, number, Tube, number, boolean?][] = [
-  ['Potted reactor ballast', 'potted', 'magnetic', 'Preheat', 1, 4, 'T12', 1],
-  ['Lead-lag twin ballast', 'leadlag', 'magnetic', 'Preheat', 2, 4, 'T8', 8],
-  ['Trigger-start ballast', 'trigger', 'magnetic', 'Rapid', 1, 2, 'T12', 3],
-  ['Cold-weather rapid start', 'coldrs', 'magnetic', 'Rapid', 2, 8, 'T12', 5],
-  ['Step-dim electronic', 'estep', 'electronic', 'Programmed', 2, 4, 'T8', 13, true],
-  ['Compact T5 electronic', 'ecomp', 'electronic', 'Programmed', 2, 4, 'T5', 12],
-  ['Three-lamp instant start', 'ewide', 'electronic', 'Instant', 3, 4, 'T8', 10],
-  ['Four-lamp programmed start', 'eqp', 'electronic', 'Programmed', 4, 4, 'T5', 14],
-  ['Six-lamp high-bay electronic', 'e6', 'electronic', 'Instant', 6, 4, 'T5', 15],
-]
-moreBallasts.forEach(([name, sku, kind, start, lamps, ft, tube, variant, dim], i) => {
-  const watts = profiles[tube][ft][1]
-  add(sku, kind, name, `${kind === 'electronic' ? 'HX' : 'EM'}${40 + i}-${lamps}${watts}`, sku, variant, {
-    tube,
-    ft,
-    lamps,
-    watts,
-    start,
-    dim,
-    internal: true,
-    make: ['Kern', 'Lumen', 'Solen'][i % 3],
-  })
-})
-const moreStarters: [string, Kind, number, number, string, string, number][] = [
-  ['Thermal switch starter', 'glow', 15, 65, '#8d6e4a', 'TS-4', 4],
-  ['Fast-pulse electronic', 'starter', 14, 80, '#c23b6a', 'EP-80', 5],
-  ['Resettable safety starter', 'safety', 4, 80, '#2f6fa3', 'SR-80', 3],
-  ['High-wattage glow starter', 'glow', 70, 125, '#d9d2bd', 'GS-125', 4],
-]
-moreStarters.forEach(([name, kind, minW, watts, color, model, variant], i) =>
-  add('st' + (7 + i), kind, name, model, 'st' + (7 + i), variant, {
-    watts,
-    minW,
-    color,
-    internal: true,
-    make: i % 2 ? 'Lumen' : 'Kern',
   }),
 )
 const moreControls: [string, Kind, number][] = [
@@ -746,12 +584,70 @@ for (const s of Object.values(specs)) {
   if (isBallast(s) && !s.builtFor) s.builtFor = { tube: s.tube!, ft: s.ft || 4, watts: s.watts || 36 }
   tag(s)
 }
+/**
+ * Pick a real part of a given kind for a lamp size.
+ *
+ * The templates build whole rooms, so every housing needs gear and a tube. Those are chosen from
+ * the branded catalogue rather than from a stand-in series, in a fixed order, so a template always
+ * contains the same named products: the first maker that builds the size, the cheapest starting
+ * method that fits the housing. `prefer` lets a caller ask for a role (a dimmable ballast, a glow
+ * starter) when the template is meant to show one.
+ */
+export function pick(sku: (s: Spec) => boolean, prefer?: (s: Spec) => number) {
+  const found = catalog.filter(s => s.brand && sku(s))
+  found.sort((a, b) => (prefer ? prefer(a) - prefer(b) : 0) || a.sku.localeCompare(b.sku))
+  return found[0]?.sku
+}
+/** The tube a real Philips TL-D or equivalent is bought as, for a size and a colour. */
+const tubeCodes = ['840', '830', '835', '865']
+export function tubeFor(tube: Tube, ft: number, index = 0) {
+  const code = tubeCodes[index % tubeCodes.length]
+  return (
+    catalog.find((s) => s.kind === 'tube' && s.brand && s.tube === tube && s.ft === ft && (s.model || '').endsWith(code))
+      ?.sku ??
+    catalog.find((s) => s.kind === 'tube' && s.brand && s.tube === tube && s.ft === ft)?.sku ??
+    // A few trade sizes exist in the game's profile table without a branded line for every length,
+    // so fall back to the nearest real lamp of the same family rather than an undefined part.
+    catalog.find((s) => s.kind === 'tube' && s.brand && s.tube === tube)?.sku
+  )
+}
+/** Electronic or magnetic gear of a given starting method, for a lamp size. */
+export function gearFor(tube: Tube, ft: number, start?: string) {
+  return pick(
+    (s) => isBallast(s) && s.lamps === 1 && s.tube === tube && s.ft === ft && (!start || s.start === start),
+    // Electronic gear is the modern default: no starting can to lose, and the gentlest strike.
+    // A magnetic choke exists for these sizes too, so ask for `Preheat` explicitly when a template
+    // is meant to show one.
+    (s) => (s.kind === 'electronic' ? 0 : 1),
+  )
+}
+/** A glow or electronic starter that covers the lamp's wattage. */
+/** True when this gear starts without a separate starter can. */
+export const selfStarting = (s: Spec) => isBallast(s) && s.start !== 'Preheat'
+export function starterFor(watts: number, electronic = false) {
+  const covers = (s: Spec) => (s.minW ?? 0) <= watts && (s.watts ?? 0) >= watts
+  return pick(
+    (s) => isStarter(s) && (s.kind === 'starter') === electronic && covers(s),
+    // A plain glow can is what the trade fits; a safety can is what it fits when the lamp is hard
+    // to reach. Prefer the plain one, then the narrowest range that still covers the lamp.
+    (s) => (s.kind === 'safety' ? 100 : 0) + ((s.watts ?? 0) - watts),
+  )
+}
 export const catalog = Object.values(specs)
 for (const s of catalog)
   if (isBallast(s) || s.kind === 'fixture') {
     for (const t of Object.keys(profiles) as Tube[]) for (const ft of [2, 4, 5, 8]) rated(s, t, ft)
   }
-export const shortcuts = ['T8-4-0-0', 'twin', 'choke', 'st0', 'ctrl0', 'ctrl10', 'cable', 'junction']
+export const shortcuts = [
+  'line-philips-tl-dsuper80-t8-4-840',
+  'twin',
+  'gear-philips-bta-t8-4',
+  'can-philips-s10',
+  'ctrl0',
+  'ctrl10',
+  'cable',
+  'junction',
+]
 export const detail = (s: Spec) => {
   if (s.kind === 'tube') return `${s.ft} ft  /  ${s.watts} W  /  ${s.tint}`
   if (s.kind === 'fixture') return `${s.ft} ft  /  ${s.lamps} x ${s.tube}`
@@ -897,8 +793,10 @@ export function judge(fixture: Spec, gear: Spec | undefined, tube: Spec | undefi
     if (fit === 'good') fit = 'underheat'
     why = 'Starter has no circuit to interrupt on this gear'
   }
-  if (preheat && starter && (starterW < tubeW * 0.6 || starterMin > tubeW * 1.25)) {
-    // A starter's bimetal is heated by the lamp current; the far ends of the range will not close.
+  if (preheat && starter && (starterW < tubeW * 0.95 || starterMin > tubeW * 1.25)) {
+    // A starter's bimetal is sized by the lamp current it must heat: a can rated below the lamp
+    // sits there glowing and never closes the contacts, and one rated far above it closes at once
+    // and re-strikes before the cathodes are warm.
     fit = 'cold'
     why = `Starter is rated ${starter.minW}-${starter.watts} W, this tube is ${tubeW} W`
   }

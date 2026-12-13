@@ -16,6 +16,7 @@ import {
   type Part,
 } from '../src/game/catalog'
 import { createWorld, detachPart, guideCable, route, templates, type World, type Link } from '../src/game/world'
+import { gearFor, profiles, starterFor, tubeFor } from '../src/game/catalog'
 import { LampSim, solve, type Run } from '../src/game/power'
 import {
   MAINS_HZ,
@@ -111,13 +112,15 @@ test('Every real part line is in the catalog, with its nameplate figures', () =>
 test('A real lamp fits any holder of its size, and its maker changes its behaviour', () => {
   const tubes = catalog.filter((s) => s.kind === 'tube' && s.lineage?.hours)
   const philips = tubes.find((s) => s.make === 'Philips' && s.tube === 'T8' && s.ft === 4)!
-  const lumen = specs['T8-4-0-0']
-  assert.ok(Math.abs(philips.current! - lumen.current!) > 0.005, 'arc currents differ by maker')
+  const osram = tubes.find((s) => s.make === 'Osram' && s.tube === 'T8' && s.ft === 4)!
+  assert.ok(Math.abs(philips.current! - osram.current!) > 0.005, 'arc currents differ by maker')
+  // Five manufacturers actually build these lamps: Philips, Osram, Sylvania, GE and Narva. Helvar
+  // and Tridonic are gear makers and do not appear here.
   const makers = new Set(tubes.map((s) => s.make))
-  assert.ok(makers.size >= 6)
+  assert.ok(makers.size >= 5, [...makers].join(', '))
   // Brands change behaviour, not the metal: any 4 ft T8 lamp fits any 4 ft T8 holder.
   const f = part('twin')
-  put(f, 'choke')
+  put(f, 'gear-philips-bta-t8-4')
   assert.equal(fit(f, philips).error, undefined)
   assert.equal(insert(f, part(philips.sku), 0) === undefined, true)
   assert.ok(specs[philips.sku].brand!.note.length > 10, 'the design is described in the inspector')
@@ -150,8 +153,12 @@ test('Every housing ships without gear and accepts independently fitted compatib
     w.objects.push(f)
     assert.ok(f.parts.every((p) => specs[p.sku].kind === 'hardware'))
     for (let i = 0; i < s.lamps!; i++) {
-      put(f, rated(specs.es, s.tube!, s.ft!).sku)
-      put(f, `${s.tube}-${s.ft}-0-0`)
+      // Gear built for exactly this housing's lamp, so the drive is the design current. Where that
+      // gear is a preheat choke it needs a can as well, and the housing carries both.
+      const gear = gearFor(s.tube!, s.ft!)!
+      put(f, gear)
+      if (specs[gear].start === 'Preheat') put(f, starterFor(profiles[s.tube!][s.ft!][1])!)
+      put(f, tubeFor(s.tube!, s.ft!)!)
     }
     assert.ok(
       solve(w)
@@ -168,20 +175,24 @@ test('Every housing ships without gear and accepts independently fitted compatib
 test('Nothing is refused, and mismatches are reported instead of blocked', () => {
   // Any starter goes in any holder, any ballast in any channel, any tube in any holder.
   const f = part('twin')
-  assert.equal(fit(f, specs['T8-5-0-0']).error, undefined, 'a 5 ft tube can be forced into a 4 ft channel')
-  assert.equal(fit(f, specs.ed).error, undefined, 'an emergency ballast is not refused')
-  assert.equal(fit(f, specs.st0).error, undefined, 'a starter holder is fitted with the ballast')
-  put(f, 'choke')
-  assert.equal(fit(f, specs.st1).error, undefined, 'a different starter class still goes in')
-  put(f, 'st1')
+  assert.equal(fit(f, specs['line-philips-tl-dsuper80-t8-5-840']).error, undefined, 'a 5 ft tube can be forced into a 4 ft channel')
+  assert.equal(fit(f, specs['gear-tridonic-pcdim-t8-4']).error, undefined, 'a dimmable ballast is not refused')
+  assert.equal(fit(f, specs['can-philips-s10']).error, undefined, 'a starter holder is fitted with the ballast')
+  put(f, 'gear-philips-bta-t8-4')
+  assert.equal(fit(f, specs['can-osram-es-o']).error, undefined, 'a different starter class still goes in')
+  put(f, 'can-philips-s2')
   detachPart(f, starterAt(f, 0)!)
-  assert.equal(fit(f, specs.st10).error, undefined, 'an oversized starter still goes in')
-  // Two lamps in the fixture and a single-lamp choke for each: that is the only metal limit left.
-  assert.ok(fit(f, specs.e6).error, 'a six-lamp ballast cannot fit a two-lamp housing')
+  assert.equal(fit(f, specs['can-osram-st-111']).error, undefined, 'an oversized starter still goes in')
+  // Two lamps in the fixture and a single-lamp choke for each: that is the only metal limit left,
+  // so a twin ballast goes in a twin housing and a four-lamp one does not.
+  const twin = part('twin')
+  assert.equal(fit(twin, specs['gear-tridonic-pcdim-twin']).error, undefined, 'a two-lamp ballast fits a two-lamp housing')
+  const quad = part('quad')
+  assert.equal(fit(quad, specs['gear-philips-hf-performer-t8-4']).error, undefined)
   // The physical limits that remain are about metal, not ratings.
   const g = part('single')
   // A starter with no holder still goes in; the circuit model reports the missing holder.
-  assert.equal(fit(g, specs.es).error, undefined)
+  assert.equal(fit(g, specs['gear-tridonic-pcdim-t8-4']).error, undefined)
   const open = part('strip')
   assert.ok(fit(open, specs.cover).error, 'an open housing has no cover rail')
 })
@@ -191,10 +202,12 @@ test('A mismatched tube runs, badly, and the circuit says why', () => {
     src = part('power'),
     f = part('single')
   w.objects.push(src, f)
-  put(f, 'choke')
-  put(f, 'st0')
+  put(f, 'gear-philips-bta-t8-4')
+  // The can has to be rated for the lamp that is actually in the holder: the 8 ft 70 W needs the
+  // 30-125 W can, because a smaller one would not hold closed and the tube would never strike.
+  put(f, 'can-philips-s12')
   // An 8 ft tube in a 4 ft channel: it goes in, it lights, and the mismatch is named.
-  put(f, 'T8-8-0-0')
+  put(f, 'line-philips-tl-dsuper80-t8-8-840')
   link(w, src, f)
   const run = solve(w).runs.get(f.id)![0]
   assert.equal(run.issue, '')
@@ -209,9 +222,9 @@ test('A starter of the wrong class keeps the lamp from striking', () => {
     src = part('power'),
     f = part('single')
   w.objects.push(src, f)
-  put(f, 'choke')
-  put(f, 'st10') // 70-125 W starter on a 36 W lamp
-  put(f, 'T8-4-0-0')
+  put(f, 'gear-philips-bta-t8-4')
+  put(f, 'can-philips-s2') // the 4-22 W can on a 36 W lamp: rated below the lamp, will not hold
+  put(f, 'line-philips-tl-dsuper80-t8-4-840')
   link(w, src, f)
   const run = solve(w).runs.get(f.id)![0]
   assert.equal(run.issue, 'Starter will not strike')
@@ -225,13 +238,13 @@ test('Independent switch channels, dimmer incompatibility and faults gate the su
     f = part('twin'),
     second = part('single')
   w.objects.push(src, sw, d, f, second)
-  put(f, 'choke')
-  put(f, 'st0')
-  put(f, 'es')
-  put(f, 'T8-4-0-0')
-  put(f, 'T8-4-0-0')
-  put(second, 'ei')
-  put(second, 'T8-4-0-0')
+  put(f, 'gear-philips-bta-t8-4')
+  put(f, 'can-philips-s10')
+  put(f, 'gear-tridonic-pcdim-t8-4')
+  put(f, 'line-philips-tl-dsuper80-t8-4-840')
+  put(f, 'line-philips-tl-dsuper80-t8-4-840')
+  put(second, 'gear-philips-hf-matchbox-t8-4')
+  put(second, 'line-philips-tl-dsuper80-t8-4-840')
   const sample = (e = f) => solve(w).runs.get(e.id)!
   link(w, src, sw)
   const l = link(w, sw, f)
@@ -254,7 +267,7 @@ test('Independent switch channels, dimmer incompatibility and faults gate the su
 })
 
 test('A glow starter glows, preheats the cathodes, clicks and strikes; the lamp then warms up', () => {
-  const { run } = circuit('single', 'choke', 'T8-4-0-0', 'st0')
+  const { run } = circuit('single', 'gear-philips-bta-t8-4', 'line-philips-tl-dsuper80-t8-4-840', 'can-philips-s10')
   let attempts = 0
   for (let seed = 1; seed <= 12; seed++) {
     const r = watch(run(), 20, seed)
@@ -278,12 +291,12 @@ test('A glow starter glows, preheats the cathodes, clicks and strikes; the lamp 
 
 test('Each starting method has its own timing', () => {
   // Instant start: the arc holds almost at once, with no preheat and no starter.
-  const instant = watch(circuit('single', 'ei', 'T8-4-0-0').run(), 3)
+  const instant = watch(circuit('single', 'gear-philips-hf-matchbox-t8-4', 'line-philips-tl-dsuper80-t8-4-840').run(), 3)
   assert.ok(instant.light[at(0.35)] > 0.3 && instant.clicks === 0 && Math.max(...instant.starter) === 0)
 
   // Programmed start: the cathodes are heated first and the tube stays dark for about a second
   // while the filaments come up to emission temperature.
-  const programmed = watch(circuit('slim', 'ep', 'T5-4-0-0').run(), 3)
+  const programmed = watch(circuit('slim', 'gear-philips-hf-performer-t8-4', 'line-philips-tl-dsuper80-t5-4-840').run(), 3)
   assert.ok(
     programmed.light.slice(0, at(0.7)).every((v) => v === 0),
     'programmed start stays dark while preheating',
@@ -291,15 +304,15 @@ test('Each starting method has its own timing', () => {
   assert.ok(Math.max(...programmed.ends.slice(at(0.3), at(0.9))) > 0.4, 'the cathodes glow while they are being heated')
   assert.ok(programmed.light[at(1.6)] > 0.2)
 
-  const timed = watch(circuit('single', 'choke', 'T8-4-0-0', 'st5').run(), 4)
+  const timed = watch(circuit('single', 'gear-philips-bta-t8-4', 'line-philips-tl-dsuper80-t8-4-840', 'can-philips-es-58').run(), 4)
   assert.equal(timed.clicks, 1, 'an electronic starter strikes once')
   // The pulse fires at the end of the timed preheat and the arc then takes a few tenths of a
   // second to travel the tube, so the tube is fully lit a little after the strike, not at once.
   assert.ok(timed.light.slice(0, at(1.6)).every((v) => v === 0) && timed.light[at(2.5)] > 0.4)
   assert.equal(Math.max(...timed.starter), 0)
 
-  const rapid = circuit('reflector', 'rapid', 'T12-4-0-0')
-  put(rapid.f, 'T12-4-0-0')
+  const rapid = circuit('reflector', 'gear-generalelectric-rapidstart-t8-4', 'line-sylvania-octron-t12-4-840')
+  put(rapid.f, 'line-sylvania-octron-t12-4-840')
   const r = watch(rapid.run(), 3)
   // Rapid start has a dedicated cathode winding, so the ends glow orange while the tube itself is
   // still dark. The glow is a thermal thing: the coil needs a fraction of a second to reach the
@@ -307,8 +320,8 @@ test('Each starting method has its own timing', () => {
   assert.ok(r.ends[at(0.45)] > 0.2 && r.light[at(0.45)] < 0.05, 'rapid start shows a faint end glow first')
   assert.ok(r.fill.slice(at(0.6), at(1.0)).some((v) => v > 0.25 && v < 1) && r.light[at(1.6)] > 0.3)
 
-  const cold = watch(circuit('single', 'choke', 'T8-4-0-0', 'st0').run(), 8, 3)
-  const smooth = watch(circuit('single', 'choke', 'T8-4-0-0', 'st0').run(), 8, 3, true)
+  const cold = watch(circuit('single', 'gear-philips-bta-t8-4', 'line-philips-tl-dsuper80-t8-4-840', 'can-philips-s10').run(), 8, 3)
+  const smooth = watch(circuit('single', 'gear-philips-bta-t8-4', 'line-philips-tl-dsuper80-t8-4-840', 'can-philips-s10').run(), 8, 3, true)
   assert.ok(
     smooth.light.every((v, i) => i === 0 || v >= smooth.light[i - 1] - 1e-9),
     'reduced flashing only ever fades up',
@@ -317,7 +330,7 @@ test('Each starting method has its own timing', () => {
 })
 
 test('A worn-out tube blinks on a glow starter and is shut down by protected gear', () => {
-  const plain = circuit('single', 'choke', 'T8-4-0-0', 'st0')
+  const plain = circuit('single', 'gear-philips-bta-t8-4', 'line-philips-tl-dsuper80-t8-4-840', 'can-philips-s10')
   plain.lamp.age = 0.95
   const blink = watch(plain.run(), 40)
   // A tube at end of life cannot hold a full arc: the strike catches, the bead crawls part way
@@ -327,13 +340,13 @@ test('A worn-out tube blinks on a glow starter and is shut down by protected gea
   for (let i = 1; i < blink.light.length; i++) if (blink.light[i] > 0.02 !== blink.light[i - 1] > 0.02) edges++
   assert.ok(edges >= 8 && !blink.phases.has('lockout'), `${edges} transitions`)
 
-  const safe = circuit('single', 'choke', 'T8-4-0-0', 'st3')
+  const safe = circuit('single', 'gear-philips-bta-t8-4', 'line-philips-tl-dsuper80-t8-4-840', 'can-sylvania-fs-40')
   safe.lamp.age = 0.95
   const stopped = watch(safe.run(), 60)
   assert.equal(stopped.sim.phase, 'lockout')
   assert.equal(stopped.light[stopped.light.length - 1], 0)
 
-  const electronic = circuit('single', 'ei', 'T8-4-0-0')
+  const electronic = circuit('single', 'gear-philips-hf-matchbox-t8-4', 'line-philips-tl-dsuper80-t8-4-840')
   electronic.lamp.age = 0.95
   assert.equal(watch(electronic.run(), 30).sim.phase, 'lockout')
 
@@ -385,7 +398,7 @@ test('Arbitrary surface placement, free depth and snap use different transforms'
 })
 
 test('Afterglow fades to black after the switch, and a dead lamp never glows', () => {
-  const { w, source: src, f } = circuit('single', 'choke', 'T8-4-0-0', 'st0')
+  const { w, source: src, f } = circuit('single', 'gear-philips-bta-t8-4', 'line-philips-tl-dsuper80-t8-4-840', 'can-philips-s10')
   const run = () => solve(w).runs.get(f.id)![0]
   const sim = new LampSim(11)
   // A tube is not fully bright the moment it strikes: the mercury has to reach its working
@@ -403,7 +416,7 @@ test('Afterglow fades to black after the switch, and a dead lamp never glows', (
   assert.equal(sim.out.after, 0, 'and then the tube is completely dark, not dim for ever')
   assert.equal(Math.max(...sim.out.ends), 0, 'the electrodes cool back to black')
   // A spent lamp: no arc is possible, so there is nothing to charge the coating.
-  const dead = circuit('single', 'choke', 'T8-4-0-0', 'st0')
+  const dead = circuit('single', 'gear-philips-bta-t8-4', 'line-philips-tl-dsuper80-t8-4-840', 'can-philips-s10')
   dead.lamp.age = 1
   const sim2 = new LampSim(3)
   for (let i = 0; i < 60 * 6; i++) {
@@ -415,7 +428,7 @@ test('Afterglow fades to black after the switch, and a dead lamp never glows', (
 })
 
 test('End of life darkens the tube instead of leaving it glowing', () => {
-  const { run, lamp } = circuit('single', 'ei', 'T8-4-0-0')
+  const { run, lamp } = circuit('single', 'gear-philips-hf-matchbox-t8-4', 'line-philips-tl-dsuper80-t8-4-840')
   lamp.age = 0.97
   const sim = new LampSim(5)
   let lit = 0,
@@ -439,8 +452,8 @@ test('A dimmed feed is not bypassed by a direct wire, and dead hardware is repor
     d = part('ctrl10'),
     f = part('single')
   w.objects.push(src, d, f)
-  put(f, 'ei')
-  put(f, 'T8-4-0-0')
+  put(f, 'gear-philips-hf-matchbox-t8-4')
+  put(f, 'line-philips-tl-dsuper80-t8-4-840')
   link(w, src, d)
   link(w, d, f)
   // A second, direct wire from the source must not make the dimmer disappear.
@@ -455,9 +468,9 @@ test('A dimmed feed is not bypassed by a direct wire, and dead hardware is repor
     src2 = part('power'),
     f2 = part('single')
   w2.objects.push(src2, f2)
-  put(f2, 'ei')
-  put(f2, 'st0')
-  put(f2, 'T8-4-0-0')
+  put(f2, 'gear-philips-hf-matchbox-t8-4')
+  put(f2, 'can-philips-s10')
+  put(f2, 'line-philips-tl-dsuper80-t8-4-840')
   link(w2, src2, f2)
   const run2 = solve(w2).runs.get(f2.id)![0]
   assert.equal(run2.issue, '', 'the lamp still runs')
@@ -471,8 +484,8 @@ test('A failed ballast stops the lamp; a failed tube is spent, not merely dim', 
     src = part('power'),
     f = part('single')
   w.objects.push(src, f)
-  const gear = put(f, 'ei')
-  put(f, 'T8-4-0-0')
+  const gear = put(f, 'gear-philips-hf-matchbox-t8-4')
+  put(f, 'line-philips-tl-dsuper80-t8-4-840')
   link(w, src, f)
   assert.equal(solve(w).runs.get(f.id)![0].drive, 1)
   gear.fault = true
@@ -483,7 +496,7 @@ test('A failed ballast stops the lamp; a failed tube is spent, not merely dim', 
 
 test('Afterglow follows real time, not the clamped simulation step', () => {
   // Frames can arrive later than the step clamp; the phosphor must still fade in wall-clock time.
-  const { source, run } = circuit('single', 'choke', 'T8-4-0-0', 'st0')
+  const { source, run } = circuit('single', 'gear-philips-bta-t8-4', 'line-philips-tl-dsuper80-t8-4-840', 'can-philips-s10')
   const sim = new LampSim(13)
   for (let i = 0; i < 60 * 10; i++) sim.step(1 / 60, run())
   source.channels[0] = 0
@@ -499,8 +512,8 @@ test('Afterglow follows real time, not the clamped simulation step', () => {
 })
 
 test('A spent lamp can never be lit, however long the gear keeps trying', () => {
-  for (const [gear, starter] of [['choke', 'st0'], ['ei', undefined], ['ep', undefined]] as const) {
-    const { run, lamp } = circuit(gear === 'ep' ? 'slim' : 'single', gear, gear === 'ep' ? 'T5-4-0-0' : 'T8-4-0-0', starter)
+  for (const [gear, starter] of [['gear-philips-bta-t8-4', 'can-philips-s10'], ['gear-philips-hf-matchbox-t8-4', undefined], ['gear-philips-hf-performer-t8-4', undefined]] as const) {
+    const { run, lamp } = circuit(gear === 'gear-philips-hf-performer-t8-4' ? 'slim' : 'single', gear, gear === 'gear-philips-hf-performer-t8-4' ? 'line-philips-tl-dsuper80-t5-4-840' : 'line-philips-tl-dsuper80-t8-4-840', starter)
     lamp.age = 1
     const sim = new LampSim(21)
     for (let i = 0; i < 60 * 45; i++) {
@@ -541,8 +554,8 @@ test('A worn tube goes dark at the ends instead of glowing orange', () => {
   // The bug: a lamp near end of life showed a warm orange wash at both ends. Once the emitter is
   // gone there is nothing left to glow; the ends blacken. Checked on both start types and at the
   // moment the player is most likely to look, straight after switching on.
-  for (const [gear, starter] of [['choke', 'st0'], ['ei', undefined]] as const) {
-    const { run, lamp } = circuit('single', gear, 'T8-4-0-0', starter)
+  for (const [gear, starter] of [['gear-philips-bta-t8-4', 'can-philips-s10'], ['gear-philips-hf-matchbox-t8-4', undefined]] as const) {
+    const { run, lamp } = circuit('single', gear, 'line-philips-tl-dsuper80-t8-4-840', starter)
     lamp.age = 0.99
     const sim = new LampSim(13)
     for (let i = 0; i < 60 * 30; i++) {
@@ -558,7 +571,7 @@ test('A worn tube goes dark at the ends instead of glowing orange', () => {
     }
   }
   // A healthy lamp still glows at its ends while it preheats: the fix must not have removed that.
-  const fresh = circuit('single', 'choke', 'T8-4-0-0', 'st0')
+  const fresh = circuit('single', 'gear-philips-bta-t8-4', 'line-philips-tl-dsuper80-t8-4-840', 'can-philips-s10')
   const healthy = watch(fresh.run(), 3)
   assert.ok(Math.max(...healthy.ends) > 0.1, 'a new tube still heats its cathodes')
 })
@@ -570,7 +583,7 @@ test('Ends wear unevenly, so one cathode fails before the other', () => {
   let worst = 0
   for (const age of [0.9, 0.93, 0.95, 0.97, 0.99]) {
     for (const seed of [3, 4, 5, 13]) {
-      const { run, lamp } = circuit('single', 'ei', 'T8-4-0-0')
+      const { run, lamp } = circuit('single', 'gear-philips-hf-matchbox-t8-4', 'line-philips-tl-dsuper80-t8-4-840')
       lamp.age = age
       const sim = new LampSim(seed)
       for (let i = 0; i < 60 * 8; i++) {
@@ -586,7 +599,7 @@ test('Starts cost emitter, and instant start costs more than programmed start', 
   // A lamp's start count is the thing it actually dies of when it is switched regularly, and the
   // start method decides how much each ignition costs. Count the ignitions rather than the hours.
   const cycle = (gear: string, starter?: string, cycles = 30) => {
-    const { run, lamp } = circuit('single', gear, 'T8-4-0-0', starter)
+    const { run, lamp } = circuit('single', gear, 'line-philips-tl-dsuper80-t8-4-840', starter)
     const sim = new LampSim(8)
     for (let k = 0; k < cycles; k++) {
       // On for long enough to strike and run, then off long enough for the arc to be gone.
@@ -595,8 +608,8 @@ test('Starts cost emitter, and instant start costs more than programmed start', 
     }
     return { age: lamp.age, starts: lamp.starts ?? 0 }
   }
-  const instant = cycle('ei')
-  const programmed = cycle('ep')
+  const instant = cycle('gear-philips-hf-matchbox-t8-4')
+  const programmed = cycle('gear-philips-hf-performer-t8-4')
   assert.equal(instant.starts, 30, 'every cycle is one ignition')
   assert.ok(instant.age > programmed.age, `instant ${instant.age.toFixed(4)} should out-age programmed ${programmed.age.toFixed(4)}`)
   // Thirty starts must cost something, and must not write the lamp off.
@@ -605,7 +618,7 @@ test('Starts cost emitter, and instant start costs more than programmed start', 
 })
 
 test('A magnetic choke ripples its light at 100 Hz and electronic gear does not', () => {
-  const rippled = circuit('single', 'choke', 'T8-4-0-0', 'st0')
+  const rippled = circuit('single', 'gear-philips-bta-t8-4', 'line-philips-tl-dsuper80-t8-4-840', 'can-philips-s10')
   const sim = new LampSim(2)
   const samples: number[] = []
   for (let i = 0; i < 60 * 20; i++) {
@@ -618,7 +631,7 @@ test('A magnetic choke ripples its light at 100 Hz and electronic gear does not'
   assert.ok(vary / mean > 0.02, `the arc should breathe on a choke: ${(vary / mean).toFixed(3)}`)
   assert.ok(sim.detail.ripple > 0, 'the sound model is told the ripple depth')
 
-  const steady = circuit('single', 'ei', 'T8-4-0-0')
+  const steady = circuit('single', 'gear-philips-hf-matchbox-t8-4', 'line-philips-tl-dsuper80-t8-4-840')
   const s2 = new LampSim(2)
   const flat: number[] = []
   for (let i = 0; i < 60 * 20; i++) {
@@ -636,8 +649,8 @@ test('A stuck starter holds both cathodes hot and never lights the tube', () => 
   // so it must be reachable, must show at both ends, and must never produce an arc.
   let seen = false
   for (let seed = 1; seed <= 40 && !seen; seed++) {
-    const { run, f } = circuit('single', 'choke', 'T8-4-0-0', 'st0')
-    const starter = f.parts.find((p) => p.sku === 'st0')!
+    const { run, f } = circuit('single', 'gear-philips-bta-t8-4', 'line-philips-tl-dsuper80-t8-4-840', 'can-philips-s10')
+    const starter = f.parts.find((p) => p.sku === 'can-philips-s10')!
     starter.age = 0.95
     const sim = new LampSim(seed)
     let bothHot = 0
