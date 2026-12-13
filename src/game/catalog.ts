@@ -716,12 +716,24 @@ const retired: Record<string, (legacy: string) => string | undefined> = {
     return starterFor(watts, legacy === 'st5' || legacy === 'st6' || legacy === 'st8' || legacy === 'st9')
   },
 }
-/** Translate a retired part name to a real one, or return it unchanged if it is still current. */
-export function currentSku(sku: string): string {
+/**
+ * Translate a retired part name to a real one, or return it unchanged if it is still current.
+ *
+ * Returns `undefined` for a name this build has never heard of. That distinction matters: the
+ * previous version ended in `?? 'gear-philips-bta-t8-4'`, so *any* unrecognised string — a typo in
+ * a hand-edited save, a SKU from a future build, half a record from an interrupted write — became
+ * a magnetic ballast. Loading a save would then quietly fill a room with gear the player never
+ * placed, instead of dropping the one part that was actually broken.
+ */
+export function currentSku(sku: string): string | undefined {
+  if (typeof sku !== 'string') return undefined
   if (specs[sku]) return sku
+  // The legacy series had recognisable names; only those are worth guessing a replacement for.
   if (/^T(5|8|12)-\d-\d+-\d$/.test(sku)) return retired.tube(sku) ?? 'line-philips-tl-dsuper80-t8-4-840'
   if (/^st\d+$/.test(sku)) return retired.starter(sku) ?? 'can-philips-s10'
-  return retired.ballast(sku) ?? 'gear-philips-bta-t8-4'
+  // The old ballast codes are a hand-written table (`choke`, `ei`, `coldrs`, …), so let the table
+  // itself decide: a miss is the definitive answer that this name means nothing to this build.
+  return retired.ballast(sku)
 }
 export function part(sku: string, slot = 0): Part {
   const s = specs[sku]

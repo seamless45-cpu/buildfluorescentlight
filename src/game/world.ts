@@ -15,6 +15,7 @@ import {
   usesStarter,
   type Tube,
   tubeFor,
+  currentSku,
 } from './catalog'
 
 export interface Link {
@@ -46,6 +47,82 @@ export interface World {
   day: boolean
   held: Part | null
   updated: number
+}
+
+/**
+ * Make a world read from storage safe to hand to the rest of the app.
+ *
+ * A save is untrusted input. It was written by whatever build was running at the time, by hand in
+ * a text editor, or beside a half-finished write, and the catalogue underneath it changes: SKUs are
+ * retired, renamed, and merged. Nothing downstream expects that — `solve()` and the model builder
+ * both read `specs[sku].kind` directly, so a single unknown SKU throws
+ * "Cannot read properties of undefined (reading 'kind')" during startup and the whole app fails to
+ * open. That is the worst possible outcome for a stale save: the player cannot get in far enough to
+ * pick a different world.
+ *
+ * So the world is filtered rather than trusted. Parts that no longer exist are renamed to their
+ * current equivalent where there is one and dropped where there is not; links that would dangle
+ * are dropped with them. Everything kept is coerced into the shape the types promise, because a
+ * missing `channels` array is just as fatal as a bad SKU, only less obvious.
+ *
+ * This is deliberately forgiving: a damaged save should cost the player the damaged parts, not the
+ * whole world.
+ */
+export function sanitizeWorld(world: World): { world: World; dropped: number } {
+  let dropped = 0
+  const keep = (p: Part): p is Part => {
+    if (!p || typeof p.sku !== 'string') return false
+    // A retired name migrates to its replacement; a name this build has never heard of has no
+    // replacement, and keeping it would throw in `solve()`. Drop it.
+    const sku = currentSku(p.sku)
+    if (!sku || !specs[sku]) return false
+    p.sku = sku
+    p.p = Array.isArray(p.p) && p.p.length === 3 ? p.p : [0, 0, 0]
+    p.q = Array.isArray(p.q) && p.q.length === 4 ? p.q : [0, 0, 0, 1]
+    if (!Array.isArray(p.channels)) p.channels = []
+    if (typeof p.level !== 'number') p.level = 0
+    if (typeof p.age !== 'number') p.age = 0
+    if (typeof p.id !== 'string' || !p.id) p.id = uid()
+    // Children are fitted inside this part; drop the ones that no longer exist.
+    const before = p.parts?.length ?? 0
+    p.parts = Array.isArray(p.parts) ? p.parts.filter(keep) : []
+    dropped += before - p.parts.length
+    return true
+  }
+
+  const objects = Array.isArray(world.objects) ? world.objects.filter(keep) : []
+  dropped += (world.objects?.length ?? 0) - objects.length
+  const stash = Array.isArray(world.stash) ? world.stash.filter(keep) : []
+  const ids = new Set(objects.map((o) => o.id))
+
+  // A link needs both ends to still exist and a SKU the catalogue knows; a wire to a deleted
+  // fixture would otherwise be solved against `undefined` too.
+  const links = (Array.isArray(world.links) ? world.links : []).filter((l) => {
+    const ok =
+      !!l &&
+      typeof l.sku === 'string' &&
+      !!specs[l.sku] &&
+      !!l.a &&
+      !!l.b &&
+      ids.has(l.a) &&
+      ids.has(l.b) &&
+      Array.isArray(l.points)
+    if (!ok) dropped++
+    return ok
+  })
+
+  return {
+    world: {
+      ...world,
+      objects,
+      stash,
+      links,
+      held: world.held && keep(world.held) ? world.held : null,
+      player: world.player ?? { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 },
+      updated: typeof world.updated === 'number' ? world.updated : Date.now(),
+    },
+    dropped,
+  }
 }
 
 export const orientations = (x = 0, y = 0, z = 0): Quat =>
