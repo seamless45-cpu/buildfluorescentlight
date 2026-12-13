@@ -4,7 +4,7 @@ import { LampSim } from '../game/power'
 import { templates } from '../game/world'
 import type { Session } from '../game/session'
 import { beam, suspension, transmission, type LampRig } from './models'
-import { directions, irradiance, nx, ny, nz, tubeAxes, volumeData, volumeScale } from './shading'
+import { directions, irradiance, lightBudget, nx, ny, nz, tubeAxes, volumeData, volumeScale } from './shading'
 
 export interface FixtureLight {
   o: Part
@@ -63,11 +63,12 @@ export class Illumination {
     public scene: T.Scene,
     public session: Session,
     localShadows = true,
+    budget = 6,
   ) {
     const sun = this.sun
     sun.position.set(-16, 8.5, -8.5)
     sun.castShadow = true
-    sun.shadow.mapSize.set(2048, 2048)
+    sun.shadow.mapSize.set(localShadows ? 2048 : 1024, localShadows ? 2048 : 1024)
     sun.shadow.normalBias = 0.016
     sun.shadow.bias = -0.00022
     sun.shadow.radius = 2
@@ -79,7 +80,10 @@ export class Illumination {
     sun.shadow.autoUpdate = false
     sun.shadow.needsUpdate = true
     scene.add(sun, this.ambient, sun.target)
-    for (let i = 0; i < 6; i++) {
+    // The direct-lamp budget is a shader cost paid by every lit pixel, so weak renderers get fewer
+    // local lights while the probe volume keeps the rest of the room evenly filled.
+    lightBudget.count = budget
+    for (let i = 0; i < budget; i++) {
       const light = new T.PointLight(0xffffff, 0, 6.5, 2)
       this.lights.push(light)
       scene.add(light)

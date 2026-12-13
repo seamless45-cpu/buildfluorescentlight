@@ -60,7 +60,11 @@ export class Viewport {
   private scaled = 0
   private cap = 1
   private capUntil = 0
-  private wasQuick = false
+  private painted = false
+  private renderCost = 0
+  // The last time the dust was allowed to move, and the last time it forced a repaint.
+  private dustDue = 0
+  private motesAt = 0
 
   constructor(
     private canvas: HTMLCanvasElement,
@@ -79,21 +83,37 @@ export class Viewport {
     this.environment = envMap(this.renderer)
     this.scene.environment = this.environment.texture
     this.scene.add(this.sky, this.motes)
-    this.lights = new Illumination(this.scene, game, !this.software)
+    this.lights = new Illumination(this.scene, game, !this.software, this.software ? 4 : 6)
     this.movement = new Movement(game, this.camera)
+    // Test hook: `__tune` is injected by the QA harness before the app boots.
+    ;(globalThis as { __tune?: (v: Viewport) => void }).__tune?.(this)
     this.events()
     this.sync()
+    // Compile the shader programs behind the loading screen. Doing it lazily meant the first
+    // frames of play each carried a second or more of driver work.
+    this.prewarm()
     this.render(performance.now())
+  }
+
+  private prewarm() {
+    const renderer = this.renderer
+    renderer.compile(this.scene, this.camera)
+    this.finish.prepare(renderer)
   }
 
   private resize(moving = false) {
     const w = this.canvas.clientWidth,
       h = this.canvas.clientHeight
-    const maxPixels = this.software && moving ? 168000 : 2150000
-    const dpr =
+    // A frame in motion is read through movement, so it can be softer and cheaper; a still frame
+    // gets the full picture. Software rasterisers need a much smaller buffer to stay responsive.
+    const budget = moving || !this.game.ready
+    const maxPixels = this.software ? (budget ? 72000 : 200000) : budget ? 1150000 : 1800000
+    const dpr = Math.max(
+      0.4,
       Math.min(window.devicePixelRatio, 1.65, Math.sqrt(maxPixels / Math.max(w * h, 1))) *
-      this.game.settings.quality *
-      this.auto
+        this.game.settings.quality *
+        this.auto,
+    )
     const size = [w, h, dpr].join()
     if (this.size === size || w === 0 || h === 0) return
     this.size = size
@@ -104,18 +124,19 @@ export class Viewport {
   }
   /** Trade resolution for frame rate when the GPU cannot keep up, and recover it when it can. */
   private tune(time: number, ms: number) {
-    this.pace += (ms - this.pace) * 0.06
-    if (time - this.scaled < 1200) return
-    if (this.pace > 25 && this.auto > 0.5) {
-      this.cap = this.auto * 0.93
+    this.pace += (ms - this.pace) * 0.12
+    if (time - this.scaled < 900) return
+    // Well over one vsync means this machine cannot draw a frame at the current resolution.
+    if (this.pace > 26 && this.auto > 0.4) {
+      this.cap = this.auto * 0.9
       this.capUntil = time + 45000
-      this.auto = Math.max(0.5, this.auto * 0.82)
+      this.auto = Math.max(0.4, this.auto * 0.78)
       this.scaled = time
       this.pace = 17
-    } else if (this.pace < 18.5 && time - this.scaled > 5000) {
+    } else if (this.pace < 18.5 && time - this.scaled > 3500) {
       const limit = time > this.capUntil ? 1 : this.cap
       if (this.auto < limit) {
-        this.auto = Math.min(limit, this.auto * 1.1)
+        this.auto = Math.min(limit, this.auto * 1.08)
         this.scaled = time
       }
     }
@@ -163,6 +184,9 @@ export class Viewport {
     if (revision === this.lastRevision) return
     const active = new Set<string>()
     let rebuilt = false
+    // Only a change to solid geometry invalidates the sun's shadow map. Swapping a lamp or a tube
+    // in the same place does not, and re-rendering that map is the single most expensive frame.
+    let solids = false
     if (this.worldId !== w.id) {
       this.movement.velocity.setScalar(0)
       this.movement.vertical = 0
@@ -199,7 +223,10 @@ export class Viewport {
         }
       })
       const light = s.kind === 'fixture' ? makeLight(o, rigs) : undefined
-      if (!link && isBuilding(s)) this.stale = true
+      if (!link && isBuilding(s)) {
+        this.stale = true
+        solids = true
+      }
       this.rendered.set(o.id, { root, o, link, key, light, bounds })
     }
     for (const o of w.objects) ensure(o)
@@ -209,7 +236,10 @@ export class Viewport {
     for (const [id, v] of this.rendered) {
       const o = v.o
       if (!active.has(id)) {
-        if (!v.link && isBuilding(specs[o.sku])) this.stale = true
+        if (!v.link && isBuilding(specs[o.sku])) {
+          this.stale = true
+          solids = true
+        }
         disposeModel(v.root)
         this.rendered.delete(id)
         rebuilt = true
@@ -224,7 +254,7 @@ export class Viewport {
       this.stale = false
     }
     if (rebuilt) {
-      this.lights.sun.shadow.needsUpdate = true
+      if (solids) this.lights.sun.shadow.needsUpdate = true
       this.updated++
     }
     this.lastRevision = revision
@@ -373,17 +403,20 @@ export class Viewport {
       return
     }
     this.resize(quick)
+    // Renderer interfaces cap the frame rate; the picture is only rebuilt when the key changes.
     if (!this.refresh && !dirty && !quick) {
+      const cap = this.lights.drift ? 33 : 61
+      if (time - this.last < cap) return
       if (this.software && time - this.last < (game.settings.speed > 1 ? 380 : 5000)) return
-      if (time - this.last < (this.lights.drift ? 33 : 61)) return
     }
     this.textureVersion = maps.version
     this.refresh = false
     const elapsed = Math.max(0, (time - this.last) / 1000),
       dt = Math.min(0.16, elapsed)
-    // Only consecutive full-rate frames say anything about GPU load. Idle frames are paced on purpose.
-    if (!this.software && quick && this.wasQuick && game.ready) this.tune(time, Math.min(120, elapsed * 1000))
-    this.wasQuick = quick
+    // Frames that actually redrew the scene say something about GPU load; settling on a higher
+    // resolution is measured too, so a machine that chokes on the crisper still frame backs off.
+    const gap = elapsed * 1000
+    const paintedBefore = this.painted
     this.last = time
     this.sync()
     if (this.shadow !== game.settings.shadows) {
@@ -402,32 +435,51 @@ export class Viewport {
       this.aim()
       this.aimed = time
     }
-    this.motes.position.set(Math.sin(time * 0.000069) * 0.51, Math.cos(time * 0.00013) * 0.19, 0)
+    if (time >= this.dustDue) {
+      this.motes.position.set(Math.sin(time * 0.000069) * 0.51, Math.cos(time * 0.00013) * 0.19, 0)
+      this.dustDue = time + (this.software ? 90 : 33)
+    }
     this.lights.update(time / 1000, this.camera, Math.min(5, elapsed))
     this.renderer.toneMappingExposure = this.lights.exposure
     game.ambience(this.lights.hum, this.lights.clicks)
     this.lastVersion = game.version
-    if (this.software) {
-      const key = [
-        this.updated,
-        game.w.day,
-        this.size,
-        this.textureVersion,
-        this.shadow,
-        this.camera.fov,
-        this.lights.exposure.toFixed(2),
-        ...this.camera.matrixWorld.elements.map((n) => n.toFixed(5)),
-        this.ghostKey,
-        game.positioning ? JSON.stringify(game.transform) : '',
-        ...this.lights.lamps.map((l) => l.power.toFixed(1)),
-      ].join()
-      if (!flashing && !this.preview && !game.route && key === this.lastDraw) return
-      this.lastDraw = this.preview ? '' : key
+    // Everything that can change the picture is folded into one key. While the key stays the same
+    // the previous frame stays on screen, so a still workshop costs no GPU time at all.
+    const animated = flashing || !!this.preview || !!game.route
+    const key = [
+      this.updated,
+      game.w.day,
+      this.size,
+      this.textureVersion,
+      this.shadow,
+      this.camera.fov,
+      this.lights.exposure.toFixed(2),
+      ...this.camera.matrixWorld.elements.map((n) => n.toFixed(5)),
+      this.ghostKey,
+      game.positioning ? JSON.stringify(game.transform) : '',
+      ...this.lights.lamps.map((l) => l.power.toFixed(1)),
+    ].join()
+    // Contact shading and glow are a full-screen pass, so they only run on a still frame and only
+    // on machines with a real GPU. In motion the scene is drawn straight to the canvas.
+    const post = game.ready && game.settings.quality >= 0.79 && this.auto > 0.62 && !quick && !this.software
+    const look = key + '|' + (post ? 'p' : 'd')
+    // Dust drifts slowly, so repainting it twice a second is enough to read as floating motes.
+    const dust = this.motes.visible && time - this.motesAt > (this.software ? 1200 : 500)
+    if (!animated && look === this.lastDraw && !dust) {
+      this.painted = false
+      return
     }
-    // The contact-shading pass is the first thing to go on a GPU that is already struggling.
-    const post = game.settings.quality >= 0.79 && this.auto > 0.62 && !(this.software && quick)
+    this.lastDraw = animated ? '' : look
+    this.motesAt = time
+    const started = performance.now()
     if (post) this.finish.draw(this.renderer, this.scene, this.camera)
     else this.renderer.render(this.scene, this.camera)
+    this.renderCost = performance.now() - started
+    this.painted = true
+    // Only back-to-back repaints say how fast this machine draws; gaps after an idle pause do not.
+    // Software rasterisers are already handed a small buffer, so their scale stays where it is.
+    if (!this.software && game.ready && paintedBefore && gap > 0 && gap < 1200)
+      this.tune(time, Math.min(400, Math.max(gap, this.renderCost)))
     if (!game.ready) {
       game.ready = true
       game.notify()

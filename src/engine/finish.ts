@@ -90,6 +90,10 @@ export class Finish {
     this.quad = new T.Mesh(new T.PlaneGeometry(2, 2), this.material)
     this.scene.add(this.quad)
   }
+  /** Compile the post-process shader ahead of time, so the first still frame does not stall. */
+  prepare(renderer: T.WebGLRenderer) {
+    renderer.compile(this.scene, this.camera)
+  }
   draw(renderer: T.WebGLRenderer, scene: T.Scene, camera: T.PerspectiveCamera) {
     const w = renderer.domElement.width,
       h = renderer.domElement.height,
