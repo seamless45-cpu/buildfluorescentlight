@@ -36,12 +36,21 @@ export function Inventory({ game: g }: { game: Session }) {
       : catalog
           .filter((s) => search || s.kind === category)
           .flatMap((s) => {
+            /*
+             * A compact is filtered by what it *is*, never by a linear gauge or a length in feet:
+             * it has neither, so asking for "T8, 4 ft" must not silently drop every PLC and
+             * circline out of the shop. A compact survives the length filter and is excluded only
+             * when the player has explicitly asked for a linear size.
+             */
+            if (s.compact) return ft ? [] : [s]
             if (s.kind === 'tube' && ((type && s.tube !== type) || (ft && s.ft !== ft))) return []
             if (isBallast(s) || s.kind === 'fixture') {
+              // Compact gear and housings have no size row either, so pass them through whole.
+              if (s.compact) return ft ? [] : [s]
               const profile = match && fixture && isBallast(s) ? specs[fixture.sku] : s
               const t = type || profile.tube!,
                 size = ft || profile.ft!
-              if (!profiles[t][size]) return []
+              if (!profiles[t]?.[size]) return []
               return [rated(s, t, size)]
             }
             return [s]

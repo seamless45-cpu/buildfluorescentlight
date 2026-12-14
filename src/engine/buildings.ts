@@ -4,6 +4,7 @@ import {
   alu,
   batch,
   box,
+  canvasTexture,
   cyl,
   dark,
   glass,
@@ -482,14 +483,68 @@ export function outside() {
   g.userData.shell = shell
   return g
 }
+/**
+ * Dust in the air.
+ *
+ * Two things made this read as dirt on the lens rather than as motes in a room.
+ *
+ * The first was that it was *square*. `PointsMaterial` without a map draws an axis-aligned quad, so
+ * every mote was a hard-edged little box, and at this size that is a single pixel of pure white —
+ * indistinguishable from a dead pixel or a bit of dirt, and the most obvious speckle on screen. A
+ * soft round sprite that fades to nothing at its edge reads as a lit particle instead.
+ *
+ * The second was that it was only repositioned a couple of times a second. The whole cloud jumped,
+ * all at once, which looks like exactly what it was: a still image being shuffled. Dust hangs in
+ * the air and drifts; here it now drifts continuously on the frame clock, slowly enough that no
+ * single frame-to-frame step is visible.
+ */
+let moteMap: T.Texture | null = null
+function moteSprite() {
+  if (moteMap) return moteMap
+  moteMap = canvasTexture(32, 32, (c) => {
+    const image = c.createImageData(32, 32)
+    for (let i = 0; i < 32 * 32; i++) {
+      const x = (i % 32) - 15.5,
+        y = (i >> 5) - 15.5,
+        d = Math.sqrt(x * x + y * y) / 15.5
+      // A gaussian falloff, clamped to zero well before the edge so the quad never shows.
+      image.data[4 * i] = image.data[4 * i + 1] = image.data[4 * i + 2] = 255
+      image.data[4 * i + 3] = 255 * Math.max(0, Math.exp(-3.4 * d * d) - 0.032)
+    }
+    c.putImageData(image, 0, 0)
+  })
+  return moteMap
+}
+
 export function dust() {
   const geo = new T.BufferGeometry(),
     points = []
   for (let i = 0; i < 425; i++) points.push(Math.random() * 11 - 6, Math.random() * 4, Math.random() * 12 - 5)
   geo.setAttribute('position', new T.Float32BufferAttribute(points, 3))
+  // A per-mote phase and rate, so the drift is not one rigid translation of the whole cloud.
+  const drift = new Float32Array(425 * 2)
+  for (let i = 0; i < 425; i++) {
+    drift[i * 2] = Math.random() * Math.PI * 2
+    drift[i * 2 + 1] = 0.55 + Math.random() * 0.9
+  }
+  geo.setAttribute('drift', new T.BufferAttribute(drift, 2))
+  // The resting position of each mote. Sway is always measured from here and never accumulated, so
+  // a long session cannot walk the cloud out of the room.
+  geo.setAttribute('rest', new T.BufferAttribute(new Float32Array(points), 3))
   const p = new T.Points(
     geo,
-    new T.PointsMaterial({ color: '#fff3d9', size: 0.006, transparent: true, opacity: 0.34, depthWrite: false }),
+    new T.PointsMaterial({
+      map: moteSprite(),
+      color: '#fff3d9',
+      size: 0.011,
+      transparent: true,
+      opacity: 0.3,
+      depthWrite: false,
+      // Additive would make overlapping motes pile into white blobs; normal blending keeps each
+      // one a soft smudge, which is what a dust grain in a light beam looks like.
+      sizeAttenuation: true,
+    }),
   )
+  p.frustumCulled = false
   return p
 }

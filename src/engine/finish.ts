@@ -31,14 +31,26 @@ const fragmentShader = `
     #ifndef CHEAP
       vec3 p=positionAt(coord);
       vec3 norm=normalize(cross(dFdx(p),dFdy(p)));
+      /*
+       * A *diagonal* tent on edges, not a plus.
+       *
+       * The filter used to average the four axial neighbours at one texel. On a stair-step — which
+       * is what every edge in an unfiltered render is — the pixels on the axis are either both
+       * inside the edge or both outside it, so the axial average barely changes and the step
+       * survives. It also smeared a 1-pixel-wide fringe along every silhouette, which is the thin
+       * halo that reads as a rendering artifact. Sampling the four diagonals at 0.85 texel catches
+       * the corner of each step, and the weight is kept low so it softens rather than blurs: a
+       * genuine edge stays an edge, a jagged one stops looking like a staircase.
+       */
       #ifdef FILTER_EDGES
-        vec3 l=texture2D(picture,coord-vec2(texel.x,0.)).rgb;
-        vec3 r=texture2D(picture,coord+vec2(texel.x,0.)).rgb;
-        vec3 t=texture2D(picture,coord+vec2(0.,texel.y)).rgb;
-        vec3 b=texture2D(picture,coord-vec2(0.,texel.y)).rgb;
+        vec2 diag=texel*.85;
+        vec3 l=texture2D(picture,coord-vec2(diag.x,diag.y)).rgb;
+        vec3 r=texture2D(picture,coord+vec2(diag.x,diag.y)).rgb;
+        vec3 t=texture2D(picture,coord+vec2(diag.x,-diag.y)).rgb;
+        vec3 b=texture2D(picture,coord-vec2(diag.x,-diag.y)).rgb;
         vec3 range=min(max(max(l,r),max(t,b)),vec3(1.))-min(min(l,r),min(t,b));
-        float edge=smoothstep(.025,.15,dot(range,vec3(.3,.6,.1)));
-        src=mix(src,(l+r+t+b)*.25,edge*.41);
+        float edge=smoothstep(.045,.22,dot(range,vec3(.3,.6,.1)));
+        src=mix(src,(l+r+t+b)*.25,edge*.3);
       #endif
       float radius=min(.72,-p.z*.083);
       float occ=0.;
@@ -53,8 +65,19 @@ const fragmentShader = `
         occ+=max(dot(norm,delta)/dist-.066,0.)*max(0.,1.-dist/radius);
         stepDir=mat2(-.7374,.6755,-.6755,-.7374)*stepDir;
       }
+      /*
+       * Occlusion fades out on luminance, and the fade is wide.
+       *
+       * It used to switch on between 0.48 and 0.95 of the linear value, all in one step, so every
+       * surface just below the threshold received the full darkening and every one just above got
+       * none. On a smooth gradient that is a visible contour — a hard seam across a wall that has no
+       * seam on it, and with the terminator of each lamp crossing the room, a band that *moves*.
+       * That is the single most artifact-looking thing in the pass. The ramp is now three times
+       * wider and starts darker, so the transition is spread over most of the tonal range and the
+       * occlusion reads as soft contact shadow instead of a cut-out.
+       */
       float ao=clamp(1.-occ*(3./float(SAMPLES)),.36,1.);
-      src*=mix(vec3(ao),vec3(1.),smoothstep(.48,.95,src));
+      src*=mix(vec3(ao),vec3(1.),smoothstep(.30,1.05,src));
       src=src*(.82+.33*smoothstep(.0,.65,src))+glow*(texture2D(bloom,coord).rgb+texture2D(wide,coord).rgb*1.4);
     #else
       // The cheap variant exists for software rasterisers. It keeps the same tone curve, so a

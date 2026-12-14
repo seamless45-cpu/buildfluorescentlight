@@ -139,8 +139,17 @@ export function tubeMaterial(base: T.MeshStandardMaterial) {
           `#include <emissivemap_fragment>
           {
             float lit = smoothstep(0., .07, uArc.y * .58 - nearEnd);
-            float waves = sin(vAlong * 46. - uArc.w * 5.3) * sin(vAlong * 17. + uArc.w * 2.9);
-            float bands = 1. + uArc.z * (waves * .55 + .25 * sin(vAlong * 150. + uArc.w * 21.));
+            /*
+             * Striations are a standing pattern, not a travelling one.
+             *
+             * These used to be sines phase-shifted by uArc.w, the frame clock, so the bands marched
+             * down the tube forever. A real striation is a fixed glow structure pinned where the
+             * gas sits between two nodes; it brightens and dims with the arc, it does not slide. The
+             * scroll was the single most obviously synthetic thing on screen, and it is gone: the
+             * pattern is now a function of position along the tube only.
+             */
+            float waves = sin(vAlong * 46.) * sin(vAlong * 17.);
+            float bands = 1. + uArc.z * (waves * .55 + .25 * sin(vAlong * 150.));
             float shade = (1. - uEnd.z * smoothstep(.13, .0, nearEnd)) * (.7 + .3 * smoothstep(.0, .03, nearEnd));
             // Emitter lost from the coil shows as a colder, bluer patch at the very end of the arc.
             float worn = smoothstep(.55, 1., uEnd.z);
@@ -158,9 +167,14 @@ export function tubeMaterial(base: T.MeshStandardMaterial) {
             vec3 glowMode = vec3(1., .42, .16) * (glowA + glowB)
                           + vec3(.55, .30, .80) * (smoothstep(.11, .0, vAlong) * uGlow.x
                                                   + smoothstep(.89, 1., vAlong) * uGlow.y) * .28;
-            // A hot spot burns through the thinned coil near the end once the emitter is mostly gone.
-            float spot = smoothstep(.035, .0, abs(vAlong - (.021 + .012 * sin(uArc.w * .7)))) * smoothstep(.78, 1., uEnd.z)
-                       + smoothstep(.035, .0, abs(1. - vAlong - (.024 + .01 * cos(uArc.w * .5)))) * smoothstep(.85, 1., uEnd.z);
+            /*
+             * A hot spot burns through the thinned coil near the end once the emitter is mostly
+             * gone. It is fixed to the coil — the same point on the filament, held at the same
+             * temperature — so it does not wander. It used to oscillate on the clock and read as a
+             * blinking dot rather than a burn.
+             */
+            float spot = smoothstep(.035, .0, abs(vAlong - .021)) * smoothstep(.78, 1., uEnd.z)
+                       + smoothstep(.035, .0, abs(1. - vAlong - .024)) * smoothstep(.85, 1., uEnd.z);
             vec3 glow = totalEmissiveRadiance * ghost * .22 * vec3(.86, .92, 1.);
             // The phosphor's channel balance rides on the arc, which is what gives a fluorescent
             // tube its colour character rather than the flat wash of a tinted white.

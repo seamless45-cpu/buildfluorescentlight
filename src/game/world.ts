@@ -450,7 +450,8 @@ export function createWorld(template = 'shop', name?: string): World {
       // both. Every other starting method needs no can at all.
       const gearSpec = ballast ? specs[ballast] : undefined
       if (gearSpec && gearSpec.start === 'Preheat' && usesStarter(gearSpec))
-        insert(e, part(starterFor(profiles[f.tube!][f.ft!][1])!), i)
+        // Only a linear tube has a starter can. A compact has its ballast and no separate starter.
+        if (!f.compact) insert(e, part(starterFor(profiles[f.tube!][f.ft!][1])!), i)
       if (tube) insert(e, part(tube), i)
     }
     wire(branch, e, [[at[0], h - 0.42, at[2]]])

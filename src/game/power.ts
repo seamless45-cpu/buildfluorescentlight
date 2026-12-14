@@ -117,7 +117,19 @@ export function solve(w: World): Circuit {
       let issue = ''
       if (e.fault) issue = 'Fixture fault'
       else if (!bySlot(e, 'block')) issue = 'Missing terminal block'
-      else if (!bySlot(e, 'socket', i * 2) || !bySlot(e, 'socket', i * 2 + 1)) issue = 'Missing lamp holder'
+      /*
+       * A compact needs one holder, a linear tube two.
+       *
+       * Both electrodes of a PLC are in the same base, so the fitting has a single holder and the
+       * lamp plugs straight in. Demanding two G13 sockets here — which is what the check did — would
+       * have made every compact circuit unlit no matter how it was built.
+       */
+      else if (lamp && specs[lamp.sku].compact) {
+        const holder = e.parts.find(
+          (p) => (p.slot || 0) === i && specs[p.sku].kind === 'hardware' && specs[p.sku].style === 'cfl',
+        )
+        if (!holder) issue = 'Needs a compact lamp holder'
+      } else if (!bySlot(e, 'socket', i * 2) || !bySlot(e, 'socket', i * 2 + 1)) issue = 'Missing lamp holder'
       else if (!gear) issue = 'Missing ballast'
       else if (gear.fault || gear.age >= 1) issue = 'Ballast failure'
       else if (usesStarter(specs[gear.sku]) && !bySlot(e, 'base', i)) issue = 'Missing starter holder'

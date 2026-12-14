@@ -52,7 +52,6 @@
         font: 500 13px/1 system-ui, sans-serif;
         letter-spacing: 0.32em;
         z-index: 40;
-        animation: preboot-in 0.5s ease-out;
       }
       .preboot-brand {
         display: flex;
@@ -76,32 +75,19 @@
         background: #ffffff1a;
         overflow: hidden;
       }
+      /*
+       * A held state, not a chasing bar.
+       *
+       * The bar used to run an indeterminate sweep on a 1.15 s loop. Nothing about loading is
+       * periodic, so the loop is a lie the eye notices immediately, and it is the first thing on
+       * screen. The bar now shows the truth: the shell has started and the scene is not built yet.
+       */
       .preboot-bar span {
         display: block;
         height: 100%;
-        width: 30%;
+        width: 38%;
         background: currentColor;
-        animation: preboot-run 1.15s cubic-bezier(0.5, 0, 0.4, 1) infinite;
-      }
-      @keyframes preboot-in {
-        from {
-          opacity: 0;
-        }
-      }
-      @keyframes preboot-run {
-        from {
-          transform: translateX(-100%);
-        }
-        to {
-          transform: translateX(340%);
-        }
-      }
-      @media (prefers-reduced-motion: reduce) {
-        .preboot-bar span {
-          animation: none;
-          width: 100%;
-          opacity: 0.35;
-        }
+        opacity: 0.4;
       }
     </style>
     <script type="module" src="./main.tsx"></script>

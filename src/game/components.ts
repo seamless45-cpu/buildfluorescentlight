@@ -391,6 +391,8 @@ export interface BallastLine {
   /** Prefix for the printed model code. */
   model: string
   sizes: [Tube, number][]
+  /** Set on compact-lamp gear: the `compacts` key it is built for. */
+  compact?: string
   dim?: boolean
   note: string
 }
@@ -414,6 +416,19 @@ export const ballastLines: BallastLine[] = [
   { maker: 'Tridonic', family: 'PC TOP', kind: 'electronic', start: 'Programmed', loss: 2.9, model: 'PC', sizes: [['T8', 4], ['T8', 5], ['T5', 4], ['T5', 2], ['T12', 4], ['T12', 5], ['T12', 2]], note: 'Tridonic PC TOP: 1.5 s gentle preheat, EEI A2, kindest to the lamp', factor: 0.95 },
   { maker: 'Tridonic', family: 'PC Dim', kind: 'electronic', start: 'Programmed', loss: 3.4, model: 'PCD', sizes: [['T8', 4], ['T5', 4]], dim: true, note: 'Tridonic PC Dim: dimming programmed gear, down to 3 %', factor: 0.97 },
   { maker: 'Helvar', family: 'EL-i', kind: 'electronic', start: 'Programmed', loss: 3.3, model: 'EL-i', sizes: [['T8', 4], ['T8', 5]], note: 'Helvar EL-i: quiet, dimmable, programmed', factor: 0.96 },
+  /*
+   * Compact-lamp gear.
+   *
+   * A plug-in PLC in a downlight is driven by a *separate* electronic ballast the fitter wires; a
+   * screw-base spiral has a tiny one built into its cap. Both are here. A compact ballast runs the
+   * lamp at a much higher current density than a linear one, so its losses are a larger share of
+   * the total — 2.4 W of ballast for an 18 W lamp is typical.
+   */
+  { maker: 'Philips', family: 'PLC HF', kind: 'electronic', start: 'Programmed', loss: 2.4, model: 'PLC-HF', sizes: [], compact: 'plc-18', note: 'Philips PLC HF: the small ballast that lives in a downlight can', factor: 0.94 },
+  { maker: 'Philips', family: 'PLC HF 26', kind: 'electronic', start: 'Programmed', loss: 2.8, model: 'PLC-HF26', sizes: [], compact: 'plc-26', note: 'Philips PLC HF 26: deeper can, hotter compartment', factor: 0.93 },
+  { maker: 'Tridonic', family: 'CIR HF', kind: 'electronic', start: 'Programmed', loss: 3.2, model: 'CIR-HF', sizes: [], compact: 'circline-22', note: 'Tridonic CIR HF: circline gear, no starter', factor: 0.95 },
+  { maker: 'Tridonic', family: 'CIR HF 40', kind: 'electronic', start: 'Programmed', loss: 4.1, model: 'CIR-HF40', sizes: [], compact: 'circline-40', note: 'Tridonic CIR HF 40: the large ring on its own ballast', factor: 0.95 },
+  { maker: 'Osram', family: 'DULUX EL', kind: 'electronic', start: 'Instant', loss: 1.9, model: 'DULUX-EL', sizes: [], compact: 'spiral-23', note: 'Osram DULUX EL: the integral ballast inside a screw-base spiral', factor: 0.89 },
 ]
 
 /** A real starter: the glow bottle, the safety can, the electronic replacement. */
@@ -451,8 +466,8 @@ export const starterLines: StarterLine[] = [
 export interface HolderLine {
   maker: string
   family: string
-  /** 'socket' for lamp holders, 'block' for terminal blocks. */
-  style: 'socket' | 'block'
+  /** 'socket' for a linear lamp holder, 'cfl' for a compact-lamp holder, 'block' for terminals. */
+  style: 'socket' | 'block' | 'cfl'
   /** Rated current, amps, as printed on the part. */
   amps: number
   /** Contact resistance of a worn part, as a fraction of the ballast's own impedance. */
@@ -467,6 +482,15 @@ export const holderLines: HolderLine[] = [
   { maker: 'Vossloh-Schwabe', family: 'G13 156', style: 'socket', amps: 2, ohm: 0.018, model: '156', note: 'Vossloh-Schwabe 156: fixture-trade G13, screw fixing' },
   { maker: 'BJB', family: 'Terminal 2-pole', style: 'block', amps: 16, ohm: 0.01, model: 'BJB-2', note: 'BJB 2-pole terminal block: loop-in, loop-out' },
   { maker: 'Vossloh-Schwabe', family: 'Terminal 3-pole', style: 'block', amps: 16, ohm: 0.01, model: 'VS-3', note: 'Vossloh-Schwabe 3-pole terminal: live, neutral and earth in one block' },
+  /*
+   * Compact-lamp holders. A G24d socket is not a G13 socket with a smaller hole: the lamp pushes
+   * straight in and is held by the two pins, there is no sprung contact at each end of a long tube,
+   * and the ballast connections are made at the same end. Fitting a PLC into a batten's G13 holders
+   * is not possible, and before these existed the catalogue had no way to say so.
+   */
+  { maker: 'BJB', family: 'G24d-2', style: 'cfl', amps: 2, ohm: 0.02, model: 'G24d-2', note: 'BJB G24d-2: push-in holder for an 18 W PLC' },
+  { maker: 'BJB', family: 'G24d-3', style: 'cfl', amps: 2, ohm: 0.02, model: 'G24d-3', note: 'BJB G24d-3: push-in holder for a 26 W PLC' },
+  { maker: 'Vossloh-Schwabe', family: 'GX10q', style: 'cfl', amps: 2, ohm: 0.022, model: 'GX10q', note: 'Vossloh-Schwabe GX10q: the four-pin circline holder' },
 ]
 
 /**
