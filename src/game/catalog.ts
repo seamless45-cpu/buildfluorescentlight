@@ -24,6 +24,13 @@ export type Vec = [number, number, number]
 export type Quat = [number, number, number, number]
 export type Tube = 'T5' | 'T8' | 'T12'
 /**
+ * Lamp forms that are not a straight length of glass: the compact fluorescent (folded or spiral) and
+ * the circline ring. They share the tube electrical model — a low-pressure mercury arc in argon with
+ * a phosphor, a hot cathode at each end — but not the geometry, so they carry their own footprint
+ * rather than a `ft` length off `profiles`.
+ */
+export type Shape = 'linear' | 'cfl' | 'circline'
+/**
  * The lamp makers, and the engineering they are known for. Numbers are relative to a generic
  * lamp: `arc` scales the running current, `light` the lumens for the same power, `life` the
  * hours before the emitter is gone, `strike` how easily a cold cathode starts, `warm` how quickly
@@ -99,6 +106,15 @@ export interface Spec {
   color?: string
   tube?: Tube
   ft?: number
+  /**
+   * What the lamp physically is. A straight tube is the default; a compact or a circline shares the
+   * discharge but not the footprint, so it is described by `compact` instead of `ft`.
+   */
+  shape?: Shape
+  /** Key into `compacts`, for a lamp that is not a straight tube. */
+  compact?: string
+  /** The lamp's cap, printed on the part: G24d-2, E27, GX10q. Only compacts carry one. */
+  cap?: string
   watts?: number
   minW?: number
   tint?: string
@@ -143,7 +159,11 @@ export interface Spec {
    * The lamp a ballast was wound or programmed for, kept on the derived variants too: `tube`/`ft`
    * describe the rating shown in the shop, which changes with the variant, while this does not.
    */
-  builtFor?: { tube: Tube; ft: number; watts: number }
+  /**
+   * The lamp a ballast was wound or programmed for. `compact` is set instead of `tube`/`ft` on gear
+   * built for a folded lamp, which has neither a linear gauge nor a length in feet.
+   */
+  builtFor?: { tube?: Tube; ft?: number; watts: number; compact?: string }
   /** Which brand family this part belongs to, for filtering. */
   brandKey?: string
   /** The real product this entry represents, and its published figures. */
@@ -191,15 +211,58 @@ function add(
   // A ballast records the lamp it was built for the moment it is registered; variants copy it.
   const s = specs[sku]
   if (s.kind === 'magnetic' || s.kind === 'electronic')
-    s.builtFor = { tube: s.tube!, ft: s.ft || 4, watts: s.watts || 36 }
+    s.builtFor = s.compact
+      ? { compact: s.compact, watts: s.watts || 18 }
+      : { tube: s.tube!, ft: s.ft || 4, watts: s.watts || 36 }
 }
 export const tubeDiam = { T5: 0.0159, T8: 0.0254, T12: 0.0381 }
+/** Glass gauge of a compact or circline lamp. Both are built from 12 mm tube, as the real ones are. */
+export const CFL_DIAM = 0.012
+/**
+ * The real compact and circline lamps, by their published figures.
+ *
+ * `size` is the overall footprint in metres (a CFL's is its folded envelope, a circline's its
+ * outside diameter), `tubeLen` is the developed length of the arc path — which is what governs the
+ * discharge voltage and therefore the wattage, and is much longer than the footprint, because the
+ * tube is folded or coiled. `amps` is the published operating current, which is what a ballast has
+ * to supply and is where a compact differs most from a 4 ft tube: the same power in a fifth of the
+ * arc length means a much higher current density.
+ */
+export const compacts: Record<string, {
+  name: string
+  shape: Shape
+  watts: number
+  /** Overall outside size in metres: folded envelope for a CFL, diameter for a circline. */
+  size: number
+  /** Developed arc length in metres. */
+  tubeLen: number
+  /** Operating arc current in amps. */
+  amps: number
+  /** The cap: a 4-pin plug-in, a GU24 twist-lock, a screw base or a 2D/GR8. */
+  cap: string
+  note: string
+}> = {
+  'plc-18': { name: 'PLC 18 W', shape: 'cfl', watts: 18, size: 0.11, tubeLen: 0.38, amps: 0.21, cap: 'G24d-2', note: 'PLC: four parallel limbs, the ceiling-fitting workhorse' },
+  'plc-26': { name: 'PLC 26 W', shape: 'cfl', watts: 26, size: 0.13, tubeLen: 0.55, amps: 0.29, cap: 'G24d-3', note: 'PLC 26: same envelope, longer developed arc, noticeably hotter' },
+  'spiral-20': { name: 'Spiral 20 W', shape: 'cfl', watts: 20, size: 0.105, tubeLen: 0.5, amps: 0.185, cap: 'E27', note: 'Spiral: a coil in a screw base, the retrofit lamp' },
+  'spiral-23': { name: 'Spiral 23 W', shape: 'cfl', watts: 23, size: 0.115, tubeLen: 0.58, amps: 0.21, cap: 'E27', note: 'Spiral 23: the standard 100 W incandescent replacement' },
+  'circline-22': { name: 'Circline 22 W', shape: 'circline', watts: 22, size: 0.2, tubeLen: 0.54, amps: 0.22, cap: 'GX10q', note: 'Circline: a full ring, so the lamp is its own reflector' },
+  'circline-40': { name: 'Circline 40 W', shape: 'circline', watts: 40, size: 0.3, tubeLen: 0.96, amps: 0.36, cap: 'GX10q-4', note: 'Circline 40: the large ring, hung under a diffuser' },
+}
 export const profiles: Record<Tube, Record<number, [number, number]>> = {
   T5: { 2: [0.549, 14], 4: [1.149, 28], 5: [1.449, 35] },
   T8: { 2: [0.59, 18], 4: [1.2, 36], 5: [1.5, 58], 8: [2.37, 70] },
   T12: { 2: [0.59, 20], 4: [1.2, 40], 5: [1.5, 65], 8: [2.37, 100] },
 }
-export const length = (s: Spec) => profiles[s.tube!][s.ft!][0]
+/**
+ * The lamp's overall size in metres.
+ *
+ * A straight tube is its length in feet off `profiles`; a compact or circline has no `ft`, so its
+ * envelope comes from `compacts`. Everything that lays out metalwork calls this, so the two kinds
+ * of lamp are interchangeable here even though their shapes are not.
+ */
+export const length = (s: Spec) =>
+  s.compact ? (compacts[s.compact]?.size ?? 0.11) : profiles[s.tube!][s.ft!][0]
 // A profile controls the metalwork, in addition to the lamp pitch and the optical stack.
 const fixtures: [string, string, number, number, Tube, number, boolean?][] = [
   ['Twin batten', 'twin', 2, 4, 'T8', 0.153],
@@ -250,6 +313,23 @@ fixtures.forEach(([name, style, lamps, ft, tube, width, cover], i) => {
  * shorter lamps run harder, longer ones softer, and the thin T5 is a different animal.
  */
 export function arcCurrent(s: Spec) {
+  /*
+   * A compact or circline carries its own published current.
+   *
+   * This matters more than it looks. A 20 W spiral has roughly the same arc current as an 18 W
+   * PLC (about 0.2 A) but a developed arc only half as long as a 2 ft tube, so the current density
+   * in the glass is far higher than in any linear lamp — which is why a compact runs its phosphor
+   * hotter, loses light faster and is more sensitive to being burned base-up. Falling through to
+   * the 0.43 A default below would have made every compact look like a 4 ft tube to the ballast.
+   */
+  if (s.compact) return compacts[s.compact]?.amps ?? 0.2
+  /*
+   * A ballast built for a compact drives that lamp at the lamp's own current, which is published.
+   * This has to come before the linear default below, or a PLC ballast would be rated at 0.43 A —
+   * more than twice what an 18 W compact draws — and the mismatch check would then refuse to run
+   * the lamp it was built for.
+   */
+  if (s.builtFor?.compact) return compacts[s.builtFor.compact]?.amps ?? 0.2
   if (!s.tube || !s.ft || !s.watts) return 0.43
   const base = { T5: 0.17, T8: 0.43, T12: 0.42 }[s.tube]
   const length = Math.pow(4 / s.ft, 0.55)
@@ -269,15 +349,23 @@ export function arcCurrent(s: Spec) {
  */
 export function ballastCurrent(s: Spec, tube?: Spec) {
   if (!isBallast(s)) return 0
-  const design = s.builtFor ?? { tube: s.tube!, ft: s.ft || 4, watts: s.watts || 36 }
+  const design = s.builtFor ?? { tube: s.tube, ft: s.ft || 4, watts: s.watts || 36 }
   const built = arcCurrent({ ...s, tube: design.tube, ft: design.ft, watts: design.watts })
   const rated = (s.kind === 'electronic' ? s.current : s.rated) ?? built
+  /*
+   * A compact pair is matched by lamp, not by geometry.
+   *
+   * A PLC ballast is built for exactly one lamp and there is no "fit a longer tube and watch the
+   * current sag" story to tell: the lamp either plugs into the can or it does not. So this reports
+   * the design current and stops, rather than dividing by a `ft` that does not exist.
+   */
+  if (design.compact) return rated
   if (!tube || !tube.tube || !tube.ft) return rated
   // The lamp the gear was designed for: exactly rated current, no drift at all.
   if (tube.tube === design.tube && tube.ft === design.ft) return rated
   const want = arcCurrent(tube)
   // How far the fitted lamp is in volts from the one the gear was built for.
-  const span = Math.log(Math.max(0.2, (tube.ft * want) / (design.ft * built)))
+  const span = Math.log(Math.max(0.2, (tube.ft * want) / ((design.ft ?? 4) * built)))
   if (s.kind === 'electronic') {
     // A programmed ballast will not drive an arc far longer than its own; a shorter lamp it can
     // still run, at its own current, so the tube is overdriven rather than the gear refusing.
@@ -516,20 +604,118 @@ for (const line of tubeLines) {
   }
 }
 
+/*
+ * The housings a compact lamp actually lives in.
+ *
+ * These are not battens with a different lamp in them. A compact downlight is a recessed can with a
+ * reflector and, on most of them, a diffuser over the lamp; the lamp is inside a *closed* volume
+ * with a hot ballast compartment above it. That is the reason a 26 W compact in a fitter's recessed
+ * can is a weaker light than the same lamp in an open fitting, and it is why the fitting matters to
+ * this simulation's temperature model as much as to the geometry.
+ */
+const compactFittings: [string, string, string, number, boolean?][] = [
+  ['Recessed compact downlight', 'cflrecess', 'plc-18', 0.155],
+  ['Deep compact downlight', 'cfldeep', 'plc-26', 0.185],
+  ['Surface compact downlight', 'cflsurface', 'plc-18', 0.165, true],
+  ['Compact bulkhead', 'cflbulk', 'plc-26', 0.205, true],
+  ['Circline ceiling fitting', 'circline', 'circline-40', 0.34, true],
+  ['Circline bathroom fitting', 'circlinebath', 'circline-22', 0.235, true],
+  ['Spiral pendant', 'cfllamp', 'spiral-23', 0.115],
+]
+compactFittings.forEach(([name, style, lamp, width, cover], i) => {
+  const c = compacts[lamp]
+  add(style, 'fixture', name, `LC-${60 + i * 5}`, style, 60 + i, {
+    lamps: 1,
+    tube: 'T8',
+    width,
+    cover,
+    internal: true,
+    watts: c.watts,
+    compact: lamp,
+    shape: c.shape,
+    // A closed downlight or bulkhead, open pendant.
+    note: cover
+      ? 'Closed body: the lamp runs hot and loses more of its light than the rating suggests'
+      : 'Open fitting: the lamp sees room air and runs near its rated output',
+  })
+})
+
+/*
+ * The compact fluorescent and circline lamps.
+ *
+ * These are the same discharge as a linear tube — mercury and argon at low pressure, a phosphor on
+ * the glass, a hot cathode at each end — but folded or coiled to fit where a 4 ft tube cannot go.
+ * That folding has real electrical consequences, and they are not cosmetic:
+ *
+ *  - The developed arc is much longer than the envelope, so the lamp can be small and still have a
+ *    normal arc voltage.
+ *  - The current density in 12 mm glass is far higher than in a T8, so the phosphor runs hotter.
+ *  - Everything is closer to itself, so the lamp heats its own base. A compact in a sealed
+ *    downlight runs 20-30 C above the same lamp in free air and loses a disproportionate share of
+ *    its output; that is why the same lamp is rated differently in an enclosed fitting.
+ *
+ * The colour codes are the linear ones: 827, 830, 840, 865 mean exactly what they mean on a TL-D,
+ * because the phosphor blend is the same.
+ */
+const compactColours: [string, string, string][] = [
+  ['Warm white', '#ffd9a8', '827'],
+  ['Cool white', '#eef3f7', '840'],
+  ['Daylight', '#f2f7ff', '865'],
+]
+for (const [key, spec] of Object.entries(compacts)) {
+  for (const [name, color, code] of compactColours) {
+    const sku = `compact-${key}-${code}`
+    add(sku, 'tube', `${spec.name} ${name}`, `${spec.cap} ${spec.watts}W/${code}`, 'cfl', 26, {
+      shape: spec.shape,
+      compact: key,
+      watts: spec.watts,
+      tint: name,
+      color,
+      code,
+      phosphor: 'Triphosphor',
+      cap: spec.cap,
+      internal: true,
+      make: 'Lumen',
+      brand: brands['Philips'],
+      brandKey: 'Philips',
+      lineage: { family: spec.name, hours: 10000, starts: 5000, maintain: 0.86 },
+      note: spec.note,
+      width: spec.size,
+    })
+  }
+}
+
 // The ballast lines. A choke is a real lump of iron with a printed loss figure; electronic gear is
 // a named product with a named starting method. Both are built for a specific lamp size, which is
 // the thing that decides whether a player can swap them.
 for (const line of ballastLines) {
   const brand = brands[line.maker]
-  for (const [tube, ft] of line.sizes) {
-    const watts = profiles[tube]?.[ft]?.[1]
-    if (!watts) continue
-    const sku = `gear-${line.maker}-${line.family}-${tube}-${ft}`.toLowerCase().replace(/[^a-z0-9-]/g, '')
-    add(sku, line.kind, `${brand.make} ${line.family} ${watts} W`, `${line.model}-${watts}`, line.kind, 30, {
-      tube,
-      ft,
+  /*
+   * A compact line is one product for one lamp, so it has no size table: synthesise a single row
+   * for it rather than leaving `sizes` empty and skipping the line entirely.
+   */
+  const rows: [Tube | undefined, number][] = line.compact
+    ? [[undefined, 0]]
+    : line.sizes
+  for (const [tube, ft] of rows) {
+    const watts = tube === undefined ? 0 : profiles[tube]?.[ft]?.[1]
+    if (!watts && !line.compact) continue
+    /*
+     * Compact-lamp gear is registered against its own lamp kind, not a 4 ft T8.
+     *
+     * A PLC ballast is a different product from a TL-D one: it drives one 18 W lamp at 0.21 A from
+     * a case the size of a matchbox, and it has no concept of a lamp length in feet. Giving it
+     * `tube: 'T8', ft: 4` — which is what a fall-through would do, since that is the only size row
+     * these lines carry — would make it look interchangeable with batten gear and would wire a
+     * 36 W ballast to an 18 W lamp.
+     */
+    const compact = line.compact ? compacts[line.compact] : undefined
+    const sku = compact
+      ? `gear-${line.maker}-${line.family}`.toLowerCase().replace(/[^a-z0-9-]/g, '')
+      : `gear-${line.maker}-${line.family}-${tube}-${ft}`.toLowerCase().replace(/[^a-z0-9-]/g, '')
+    add(sku, line.kind, `${brand.make} ${line.family} ${compact ? compact.name : `${watts} W`}`, `${line.model}-${compact ? compact.watts : watts}`, line.kind, 30, {
+      ...(compact ? { compact: line.compact, watts: compact.watts } : { tube, ft, watts }),
       lamps: 1,
-      watts,
       start: line.start,
       internal: true,
       make: brand.make,
@@ -599,7 +785,10 @@ for (const line of holderLines) {
 }
 
 for (const s of Object.values(specs)) {
-  if (isBallast(s) && !s.builtFor) s.builtFor = { tube: s.tube!, ft: s.ft || 4, watts: s.watts || 36 }
+  if (isBallast(s) && !s.builtFor)
+    s.builtFor = s.compact
+      ? { compact: s.compact, watts: s.watts || 18 }
+      : { tube: s.tube!, ft: s.ft || 4, watts: s.watts || 36 }
   tag(s)
 }
 /**
@@ -769,7 +958,15 @@ export function part(sku: string, slot = 0): Part {
   if (s.kind === 'fixture') {
     e.parts = [part('block'), part('reflect'), part('bracket', 0), part('bracket', 1)]
     if (s.cover) e.parts.push(part('cover'))
-    for (let i = 0; i < s.lamps! * 2; i++) e.parts.push(part('socket', i))
+    /*
+     * A compact housing ships with compact holders, not G13 batten sockets.
+     *
+     * One holder per lamp, because both electrodes of a PLC are in the same base — which is the
+     * reason the fitting is small enough to recess in the first place. Fitting the wrong class of
+     * holder is then a real error the bench reports, not a silent mismatch.
+     */
+    if (s.compact) for (let i = 0; i < s.lamps!; i++) e.parts.push(part('fit-bjb-g24d-2', i))
+    else for (let i = 0; i < s.lamps! * 2; i++) e.parts.push(part('socket', i))
   }
   return e
 }
@@ -790,7 +987,9 @@ export function fit(e: Part, s: Spec, prefer?: number): { slot: number; error?: 
     fail = (error: string) => ({ slot: -1, error })
   if (f.kind !== 'fixture' || !isInsert(s)) return fail('Requires a fixture')
   const cap =
-    s.sku === 'socket'
+    s.style === 'cfl'
+      ? f.lamps!
+      : s.sku === 'socket'
       ? f.lamps! * 2
       : s.sku === 'bracket'
         ? 2
@@ -820,6 +1019,29 @@ export function fit(e: Part, s: Spec, prefer?: number): { slot: number; error?: 
         return { slot: i }
       }
     } else if (s.kind === 'tube') {
+      /*
+       * A compact lamp needs a compact holder, and a linear lamp needs two linear holders.
+       *
+       * These are different fittings, not different sizes: a G24d socket takes the lamp straight in
+       * and holds it by its two pins, while a G13 batten socket grips the glass at each end of a
+       * four-foot tube. A PLC cannot be fitted to a batten and a TL-D cannot be fitted to a
+       * downlight — so the simulation says so rather than quietly accepting it.
+       */
+      if (s.compact) {
+        /*
+         * The holder is a *hardware* part whose style is `cfl`, so it cannot be found by kind. Ask
+         * for the style explicitly rather than relying on `bySlot`, which matches on kind.
+         */
+        const holder = e.parts.find(
+          (p) => (p.slot || 0) === i && specs[p.sku].kind === 'hardware' && specs[p.sku].style === 'cfl',
+        )
+        if (!holder) {
+          message = 'Needs a compact lamp holder'
+          continue
+        }
+        if (!bySlot(e, 'tube', i)) return { slot: i }
+        continue
+      }
       if (!bySlot(e, 'socket', 2 * i) || !bySlot(e, 'socket', 2 * i + 1)) {
         message = 'Missing lamp holder'
         continue

@@ -37,6 +37,8 @@ export class Viewport {
   private environment: T.WebGLRenderTarget
   private sky = outside()
   private motes = dust()
+  /** When the dust was last repainted, so a still room still drifts at a visible rate. */
+  private dusted = 0
   private rendered = new Map<string, Representation>()
   private movement: Movement
   private finish: Finish
@@ -79,7 +81,6 @@ export class Viewport {
   private painted = false
   private renderCost = 0
   // The last time the dust was allowed to move, and the last time it forced a repaint.
-  private dustDue = 0
   /** Short grace window in which the last known busy state still forces full-rate frames. */
   private busyUntil = 0
   /** Set when geometry changed and the sun's shadow map needs one settled rebuild. */
@@ -88,7 +89,6 @@ export class Viewport {
   private seen = 0
   /** Shader programs for the first picture have been built (behind the boot screen). */
   private compiled = false
-  private motesAt = 0
 
   constructor(
     private canvas: HTMLCanvasElement,
@@ -599,9 +599,41 @@ export class Viewport {
       this.aim()
       this.aimed = time
     }
-    if (time >= this.dustDue) {
+    /*
+     * Dust drifts on the frame clock, every frame.
+     *
+     * It used to be nudged a couple of times a second and the paint was forced on the same
+     * schedule, so the whole cloud jumped as one rigid body — the eye reads that as a stutter, not
+     * as air. The two motions are now separate: a slow whole-cloud drift, plus a per-mote sway
+     * measured from each grain's resting point (set up in `dust`), so grain moves independently and
+     * nothing ever snaps.
+     */
+    if (this.motes.visible) {
       this.motes.position.set(Math.sin(time * 0.000069) * 0.51, Math.cos(time * 0.00013) * 0.19, 0)
-      this.dustDue = time + (this.software ? 90 : 33)
+      // A slowly rotating cloud keeps the individual grains from settling into a fixed lattice.
+      this.motes.rotation.y = Math.sin(time * 0.000021) * 0.06
+      const drift = this.motes.geometry.getAttribute('drift') as T.BufferAttribute | undefined
+      const rest = this.motes.geometry.getAttribute('rest') as T.BufferAttribute | undefined
+      const pos = this.motes.geometry.getAttribute('position') as T.BufferAttribute
+      if (drift && rest) {
+        const t = time / 1000
+        for (let i = 0; i < pos.count; i++) {
+          const phase = drift.getX(i),
+            rate = drift.getY(i)
+          /*
+           * Sway from the resting point, never from the previous frame. Accumulating a per-frame
+           * offset looks fine for a second and then walks the whole cloud out of the room, which is
+           * a bug this file has had before. Horizontal drift is a slow lissajous, vertical a little
+           * bob, and the amplitude is sub-millimetre at room scale so no grain ever crosses a pixel
+           * in one frame.
+           */
+          const sway = Math.sin(t * 0.11 * rate + phase)
+          pos.setX(i, rest.getX(i) + sway * 0.00031)
+          pos.setY(i, rest.getY(i) + Math.cos(t * 0.07 * rate + phase * 1.7) * 0.00042)
+          pos.setZ(i, rest.getZ(i) + Math.cos(t * 0.09 * rate + phase * 0.6) * 0.00031)
+        }
+        pos.needsUpdate = true
+      }
     }
     this.lights.update(time / 1000, this.camera, Math.min(5, elapsed), elapsed)
     this.renderer.toneMappingExposure = this.lights.exposure
@@ -609,7 +641,16 @@ export class Viewport {
     this.lastVersion = game.version
     // Everything that can change the picture is folded into one key. While the key stays the same
     // the previous frame stays on screen, so a still workshop costs no GPU time at all.
-    const animated = flashing || time < this.busyUntil || !!this.preview || !!game.route
+    /*
+     * Dust moves every frame, so the picture has to be refreshed while it is visible — but only at
+     * the rate the motion can actually be seen at. Motes drift a few tenths of a millimetre a
+     * second, so twelve refreshes a second is well past what the eye can resolve and a sixth of
+     * what painting every frame would cost. Before, the cloud was only repainted twice a second and
+     * *jumped*, which is what made it read as stutter rather than air.
+     */
+    const dustDue = this.motes.visible && time - this.dusted > 84
+    if (dustDue) this.dusted = time
+    const animated = flashing || time < this.busyUntil || !!this.preview || !!game.route || dustDue
     const key = [
       this.updated,
       game.w.day,
@@ -649,14 +690,11 @@ export class Viewport {
       this.auto < 0.85 ||
       game.settings.quality < 0.79
     const look = key + '|' + (cheap ? 'c' : 'f')
-    // Dust drifts slowly, so repainting it twice a second is enough to read as floating motes.
-    const dust = this.motes.visible && time - this.motesAt > (this.software ? 1200 : 500)
-    if (!animated && look === this.lastDraw && !dust) {
+    if (!animated && look === this.lastDraw) {
       this.painted = false
       return
     }
     this.lastDraw = animated ? '' : look
-    this.motesAt = time
     const started = performance.now()
     this.finish.draw(this.renderer, this.scene, this.camera, cheap, game.settings.bloom, this.lights.adaptGain)
     this.renderCost = performance.now() - started

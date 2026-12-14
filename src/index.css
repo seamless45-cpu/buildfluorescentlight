@@ -185,7 +185,6 @@ main > canvas {
   top: clamp(20px, 3.1vh, 34px);
   left: var(--inset);
   right: var(--inset);
-  animation: intro 0.5s ease-out;
 }
 .identity,
 .wordmark,
@@ -311,7 +310,6 @@ main > canvas {
   display: flex;
   align-items: center;
   gap: 10px;
-  animation: fade 0.21s;
   max-width: 86%;
   font-size: 14px;
   font-weight: 550;
@@ -333,7 +331,6 @@ main > canvas {
   font-size: 13px;
   font-weight: 550;
   z-index: 11;
-  animation: fade 0.21s;
   white-space: nowrap;
 }
 .update-offer .btn {
@@ -379,7 +376,6 @@ main > canvas {
 .carry-motion {
   width: 100%;
   height: 100%;
-  animation: pickup 0.32s cubic-bezier(0.2, 0.73, 0.36, 1);
 }
 .carry img {
   width: 100%;
@@ -422,7 +418,6 @@ main > canvas {
   display: flex;
   align-items: center;
   gap: var(--gap);
-  animation: bar-enter 0.5s cubic-bezier(0.25, 0.61, 0.42, 1);
 }
 .slot {
   width: var(--slot);
@@ -479,7 +474,6 @@ main > canvas {
   color: var(--lime);
 }
 .slot.selected img {
-  animation: pop 0.23s ease;
 }
 .slot:hover:not(.selected) {
   border-color: #ffffff99;
@@ -514,7 +508,6 @@ main > canvas {
   line-height: 1.28;
   filter: drop-shadow(0 2px 4px #000);
   text-shadow: 0 1px 6px #0009;
-  animation: fade 0.18s;
 }
 .belt-title small {
   display: flex;
@@ -545,7 +538,6 @@ main > canvas {
   align-items: flex-end;
   flex-direction: column;
   gap: 9px;
-  animation: intro 0.49s ease-out;
 }
 .context-action {
   display: flex;
@@ -601,7 +593,6 @@ kbd {
     inset 0 0 0 6px #080f1617,
     0 1px 8px #0001;
   backdrop-filter: blur(3px);
-  animation: fade 0.65s;
 }
 .joystick:active {
   cursor: grabbing;
@@ -677,50 +668,6 @@ kbd {
 .precise-row > div > span {
   font-size: 11px;
   color: #fffb;
-}
-@keyframes intro {
-  from {
-    opacity: 0;
-    translate: 0 -6px;
-  }
-  to {
-    opacity: 1;
-    translate: 0;
-  }
-}
-@keyframes fade {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
-}
-@keyframes pop {
-  from {
-    transform: scale(0.82);
-  }
-  to {
-    transform: scale(1);
-  }
-}
-@keyframes pickup {
-  from {
-    transform: translate(13%, 37%) rotate(13deg);
-  }
-  to {
-    transform: none;
-  }
-}
-@keyframes bar-enter {
-  from {
-    opacity: 0;
-    transform: translateY(11px);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
 }
 @media (max-width: 990px) {
   :root {
@@ -1007,7 +954,6 @@ kbd {
   font-family: ui-monospace, 'SF Mono', 'Roboto Mono', Menlo, monospace;
   font-size: 12px;
   letter-spacing: 0.06em;
-  animation: fade 0.24s ease-out;
   transition: opacity 0.55s ease;
 }
 .boot.handover {
@@ -1055,7 +1001,6 @@ kbd {
   align-items: baseline;
   gap: 9px;
   color: #7e8a8d;
-  animation: boot-line 0.18s ease-out;
 }
 .boot-log li.done {
   color: #aab7b9;
@@ -1093,9 +1038,15 @@ kbd {
   background: #ffffff12;
   box-shadow: inset 0 0 0 1px #ffffff0d;
 }
-/* The cathode glow animates opacity only, never colour: opacity is the one property the compositor
-   can animate on its own, so the lamp keeps breathing while the renderer compiles shaders and the
-   main thread is busy. A boot screen that freezes mid-animation reads as a hang. */
+/*
+ * The cathode glow holds a steady temperature.
+ *
+ * It used to "breathe" on a 1.05 s ease-in-out loop, which is not what a lamp does — a lit cathode
+ * reaches a temperature and stays there — and on a looping boot screen it read as a pulsing
+ * indicator light, which is exactly the kind of fake motion the eye picks up on. It is now a static
+ * glow, and the lamp is drawn mid-warm-up: two hot cathodes and no arc yet, which is a state a real
+ * tube spends a second in and then leaves.
+ */
 .boot-lamp span {
   width: 7px;
   height: 7px;
@@ -1104,11 +1055,10 @@ kbd {
   box-shadow:
     0 0 9px 1px #ff9c5388,
     0 0 22px 3px #ff8a3d33;
-  animation: boot-cathode 1.05s ease-in-out infinite alternate;
-  will-change: opacity;
+  opacity: 0.86;
 }
 .boot-lamp span:last-child {
-  animation-delay: 0.13s;
+  opacity: 0.78;
 }
 .boot-foot {
   display: flex;
@@ -1118,25 +1068,13 @@ kbd {
   letter-spacing: 0.14em;
   text-transform: uppercase;
 }
-/* A slow scan band, the way a CRT or a service monitor reads. Kept very low contrast. */
+/* No scan lines and no sweeping band. Both were CRT affectations borrowed from a monitor, not
+   anything a room does, and a band travelling down the screen forever is the most conspicuous
+   artificial thing on the boot screen. The backdrop keeps its vignette and its own gradient. */
 .boot-scan {
   position: absolute;
   inset: 0;
   pointer-events: none;
-  background: repeating-linear-gradient(#ffffff00 0 2px, #ffffff05 2px 3px);
-  mix-blend-mode: screen;
-}
-.boot-scan:after {
-  content: '';
-  position: absolute;
-  left: 0;
-  right: 0;
-  top: 0;
-  height: 22vh;
-  background: linear-gradient(#bbff6900, #bbff6909, #bbff6900);
-  /* Transform, not `top`: the sweep is composited, so it survives a blocked main thread. */
-  animation: boot-sweep 3.4s linear infinite;
-  will-change: transform;
 }
 .boot-vignette {
   position: absolute;
@@ -1144,40 +1082,13 @@ kbd {
   pointer-events: none;
   box-shadow: inset 0 0 22vmin 6vmin #000000a8;
 }
-@keyframes boot-line {
-  from {
-    opacity: 0;
-    transform: translateY(2px);
-  }
-}
-@keyframes boot-cathode {
-  from {
-    opacity: 0.22;
-  }
-  to {
-    opacity: 0.92;
-  }
-}
-@keyframes boot-sweep {
-  from {
-    transform: translateY(-24vh);
-  }
-  to {
-    transform: translateY(100vh);
-  }
-}
 @media (prefers-reduced-motion: reduce) {
-  .boot-scan:after,
-  .boot-lamp span {
-    animation: none;
-  }
   .boot-lamp span {
     opacity: 0.6;
   }
 }
 @media (prefers-reduced-motion: reduce) {
   * {
-    animation: none !important;
     transition: none !important;
   }
 }

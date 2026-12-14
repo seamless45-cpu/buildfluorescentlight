@@ -347,7 +347,7 @@ export class Illumination {
         if (g.after > 0.004 || g.ends[0] > 0.004 || g.ends[1] > 0.004 || g.glowEnds[0] || g.glowEnds[1]) busy = true
         const out = g.intensity * g.fill
         // Halo follows the lit arc and the afterglow, but never a spent, dead lamp.
-        rig.halo.opacity = lamp.age >= 1 ? 0 : Math.min(0.37, (out + 0.34 * g.after) * 0.29)
+        if (rig.halo) rig.halo.opacity = lamp.age >= 1 ? 0 : Math.min(0.37, (out + 0.34 * g.after) * 0.29)
         const gain = out * (ts.watts! / 36) * 1.81 * pass
         l.power += gain
         l.color.r += c.r * gain

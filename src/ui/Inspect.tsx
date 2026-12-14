@@ -23,6 +23,8 @@ import {
   part,
   specs,
   tubeDiam,
+  compacts,
+  CFL_DIAM,
   usesStarter,
   type Part,
   type Spec,
@@ -54,6 +56,23 @@ export function info(s: Spec, object: Part) {
     entries['Compatibility'] = 'Magnetic preheat'
     entries['Ignition'] =
       s.kind === 'starter' ? 'Solid state' : s.kind === 'safety' ? 'Protected glow' : 'Glow discharge'
+  } else if (s.kind === 'tube' && s.compact) {
+    /*
+     * A compact is described by its cap and its developed arc, not by a length in feet — it has
+     * neither. The developed length is the interesting figure to a fitter, because it is what
+     * decides the arc voltage, and it is far longer than the lamp looks.
+     */
+    const c = compacts[s.compact]
+    entries['Lamp'] = `${c.name} (${c.shape === 'circline' ? 'ring' : 'compact'})`
+    entries['Cap'] = s.cap ?? c.cap
+    entries['Arc current'] = `${Math.round((s.current ?? 0) * 1000)} mA`
+    entries['Developed arc'] = `${Math.round(c.tubeLen * 1000)} mm`
+    entries['Envelope'] = `${Math.round(c.size * 1000)} mm`
+    entries['Tube'] = `${Math.round(CFL_DIAM * 1000)} mm glass`
+    entries['Color'] = s.tint!
+    entries['Phosphor'] = s.phosphor!
+    entries['Color rendering'] = 'CRI 82'
+    if (s.lineage?.hours) entries['Rated life'] = `${Math.round(s.lineage.hours / 1000)} kh`
   } else if (s.kind === 'tube') {
     entries['Lamp'] = `${s.tube} / ${s.watts} W`
     if (s.brand) {

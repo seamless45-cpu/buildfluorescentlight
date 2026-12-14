@@ -8,6 +8,8 @@ import {
   isBuilding,
   isRoute,
   isStarter,
+  CFL_DIAM,
+  compacts,
   length,
   specs,
   tubeDiam,
@@ -55,7 +57,8 @@ export interface LampRig {
   glow: { value: T.Vector2 }
   /** Per-channel phosphor modulation; see `phosphorSpectrum`. */
   spectrum: { value: T.Vector3 }
-  halo: T.MeshBasicMaterial
+  /** The additive plane that stands in for the glow in the air. Absent on folded lamps. */
+  halo?: T.MeshBasicMaterial
   starter?: T.MeshBasicMaterial
 }
 function temporary<M extends T.Material>(m: M) {
@@ -160,9 +163,15 @@ export function transmission(s: Spec) {
 }
 
 function hardware(g: T.Group, s: Spec, detail: boolean) {
-  const l = length(s),
-    w = s.width!,
-    d = tubeDiam[s.tube!],
+  /*
+   * A compact holder has no tube gauge and no linear footprint, so the figures `hardware` lays
+   * itself out with have to come from somewhere sensible rather than from a T8's defaults. A G24d
+   * socket is about 46 mm across and its own height, and the 12 mm glass gauge is what its pin
+   * wells are cut for.
+   */
+  const l = s.style === 'cfl' ? 0.046 : length(s),
+    w = s.style === 'cfl' ? 0.034 : s.width!,
+    d = s.style === 'cfl' ? CFL_DIAM : tubeDiam[s.tube!],
     style = s.style
   const slim = ['slim', 'under', 'cove', 'retail', 'handlamp'].includes(style)
   const enclosed = ['vapor', 'sealed', 'weather', 'utility', 'cleanroom'].includes(style),
@@ -183,6 +192,22 @@ function hardware(g: T.Group, s: Spec, detail: boolean) {
           cyl(g, ink, i * 0.022, 0, 0.0063, 0.0036, 0.0007)
           ring(g, chrome, i * 0.022, 0, 0.0065, 0.0035, 0.00056)
         }
+      break
+    }
+    case 'cfl': {
+      /*
+       * A push-in compact holder: a shallow cup the lamp's base sits in, with the two pin slots in
+       * its floor and the terminal wells behind. It is one holder, not a pair, because a compact
+       * has both electrodes at the same end — which is the whole point of its shape.
+       */
+      const cup = 0.026
+      box(g, enamel, 0, 0, cup * 0.5, 0.046, 0.034, cup, 0.004)
+      cyl(g, enamel, 0, 0, cup, 0.019, 0.005, 'x', 22)
+      for (const i of [-1, 1]) box(g, dark, 0, i * 0.0045, cup + 0.0026, 0.0075, 0.0022, 0.006)
+      if (detail) {
+        for (const i of [-1, 1]) cyl(g, brass, i * 0.016, 0, cup + 0.002, 0.0022, 0.004, 'x')
+        box(g, graphite, 0, 0, cup * 0.34, 0.03, 0.002, 0.016)
+      }
       break
     }
     case 'socket': {
@@ -287,6 +312,87 @@ function hardware(g: T.Group, s: Spec, detail: boolean) {
       break
     }
   }
+}
+
+/**
+ * A compact-lamp housing: a recessed can, a bulkhead or a pendant.
+ *
+ * These cannot go through `fixture()`. That function lays out a row of linear tubes along the
+ * fitting's length, and a compact has neither a length nor a row — it is one lamp in a can, with
+ * both electrodes in its base. Everything here is keyed off the *lamp*, not the housing's nominal
+ * size: the can is cut to the lamp's envelope, and the lamp sits down inside it with the holder at
+ * the bottom, which is the whole point of a recessed downlight.
+ */
+function compactHousing(root: T.Group, e: Part, mode: View, detail: boolean, lights?: LampRig[]) {
+  const s = specs[e.sku],
+    c = s.compact ? compacts[s.compact] : undefined,
+    lamp = c?.size ?? 0.15
+  const exploded = mode === 'exploded'
+  const style = s.style
+  const bulkhead = style === 'cflbulk' || style === 'circlinebath'
+  const pendant = style === 'cfllamp'
+  const isRing = c?.shape === 'circline'
+  // The can is a little larger than the lamp, and deeper than it is wide.
+  const radius = Math.max(lamp * 0.62, 0.075),
+    depth = lamp * (isRing ? 0.5 : 1.05)
+  const body = pbr('#e6e4dd', 0.42, 0.06)
+  const shell = bulkhead ? pbr('#8d9799', 0.5, 0.24) : style === 'cfldeep' ? pbr('#b8bfc0', 0.55, 0.18) : body
+  const g = group(root, 0, 0, pendant ? -0.16 : 0)
+  if (pendant) {
+    // A spiral on a cord: the lamp hangs free with a shade above it.
+    cyl(g, pbr('#1f2224', 0.6), 0, 0, -0.28, 0.0016, 0.55)
+    cyl(g, chrome, 0, 0, 0.012, 0.052, 0.016, 'z', 26)
+    // A shallow shade over the lamp, open at the bottom.
+    cyl(g, pbr('#2d3134', 0.55, 0.3), 0, 0, 0.07, radius * 1.24, 0.07, 'z', 34)
+  } else {
+    // The can: an open cylinder with a lip, flat against the ceiling plane.
+    // The can itself: a barrel opening downward, with a lip at the ceiling line.
+    cyl(g, shell, 0, 0, -depth * 0.5, radius, depth, 'z', 34)
+    ring(g, bulkhead ? steel : alu, 0, 0, 0.002, radius * 1.03, radius * 0.055, 'z', 34)
+    if (detail) for (let i = 0; i < 3; i++) {
+      const a = (i / 3) * Math.PI * 2
+      cyl(g, steel, Math.cos(a) * radius * 0.86, Math.sin(a) * radius * 0.86, 0.0035, 0.0022, 0.007)
+    }
+    if (s.cover) {
+      // Diffuser across the mouth. This is what makes the fitting "closed" to the thermal model.
+      const glassy = glass('#f2f5f6', bulkhead ? 0.42 : 0.6, bulkhead ? 0.35 : 0.16)
+      cyl(g, glassy, 0, 0, -0.004, radius * 0.99, 0.008, 'z', 34)
+    }
+  }
+  // The parts, laid out inside the can: holder at the bottom, ballast beside it, lamp above.
+  const glows = new Map<number, T.MeshBasicMaterial>()
+  for (const p of e.parts) {
+    const sub = specs[p.sku]
+    const q = group(g)
+    q.userData.piece = p.id
+    if (sub.kind === 'hardware' && sub.style === 'cfl') {
+      q.position.set(0, 0, depth * 0.55 + (exploded ? -0.06 : 0))
+      hardware(q, sub, detail)
+    } else if (sub.kind === 'tube') {
+      /*
+       * The lamp sits down inside the can, base toward the holder, with its light-facing end
+       * nearest the opening. On a recessed fitting that means the lamp points *down*, so the arc is
+       * seen through the diffuser rather than from above.
+       */
+      q.position.set(0, 0, depth * 0.55 - 0.024 - (exploded ? 0.05 : 0))
+      q.rotation.x = isRing ? 0 : Math.PI / 2
+      compact(q, p, 'assembled', detail, lights)
+    } else if (sub.kind === 'electronic' || sub.kind === 'magnetic') {
+      q.position.set(radius * 0.52, 0, depth * 0.24)
+      q.rotation.z = Math.PI / 2
+      electrical(q, p, 'assembled', detail)
+      decorate(q, p, 'assembled')
+    } else if (p.sku === 'block') {
+      q.position.set(-radius * 0.5, 0, depth * 0.22)
+      terminal(q, 0, 0, 0, 0.03, 4, '#ddb898', detail)
+    } else if (p.sku === 'reflect') {
+      q.position.set(0, 0, depth * 0.7)
+      // A shallow reflector cone above the lamp, throwing light down through the aperture.
+      cyl(q, alu, 0, 0, 0, radius * 0.96, depth * 0.42, 'z', 30, 0.42)
+    }
+  }
+  batch(g)
+  root.userData.glows = glows
 }
 
 function fixture(root: T.Group, e: Part, mode: View, detail: boolean, lights?: LampRig[]) {
@@ -520,8 +626,14 @@ export function model(e: Part, mode: View = 'assembled', detail = true, lights?:
   if (isBuilding(s)) return building(e)
   const g = group()
   if (special(g, e, mode)) return g
-  if (s.kind === 'fixture') fixture(g, e, mode, detail, lights)
-  else if (s.kind === 'tube') tube(g, e, mode, detail)
+  if (s.kind === 'fixture') {
+    if (s.compact) compactHousing(g, e, mode, detail, lights)
+    else fixture(g, e, mode, detail, lights)
+  }
+  else if (s.kind === 'tube') {
+    if (s.compact) compact(g, e, mode, detail, lights)
+    else tube(g, e, mode, detail, lights)
+  }
   else if (s.kind === 'hardware') hardware(g, specs.twin, detail)
   else if (s.kind === 'mount' || isRoute(s) || s.sku === 'bend') accessory(g, s)
   else {
@@ -569,4 +681,122 @@ export function cable(s: Spec, points: Vec[], preview = false, line?: Link) {
     mesh(g, new T.TubeGeometry(route, smooth, r, rigid ? 12 : 7), color)
   }
   return g
+}
+
+/**
+ * A compact fluorescent or circline, drawn as the discharge path rather than as a cylinder.
+ *
+ * `tubeMaterial` shades the arc along the geometry's `uv.y`, so the same material that lights a
+ * straight TL-D lights a folded one as long as the mesh is a tube swept along the gas path. That is
+ * exactly what these are: a `TubeGeometry` following the centre-line of the glass, so the arc grows
+ * from the cap end through the folds, the striations run *around the bends*, and the cathode glow
+ * sits on the electrodes where they really are — at the two ends of one continuous tube, which on a
+ * PLC are both at the base.
+ *
+ * The forms are the real ones:
+ *  - PLC: four parallel limbs joined by three returns at the crown, both ends in the plug-in cap.
+ *  - Spiral: a helix whose pitch is about one glass diameter, so adjacent turns nearly touch.
+ *  - Circline: a plain ring with a small gap where the two ends enter the one cap.
+ *
+ * Nothing here is decorative: the developed path length is what sets the arc voltage, which is why
+ * a 26 W PLC is only slightly larger than an 18 W but has half as much glass again.
+ */
+function compact(g: T.Group, e: Part, _mode: View, detail: boolean, lights?: LampRig[]) {
+  const s = specs[e.sku],
+    c = compacts[s.compact!],
+    r = CFL_DIAM / 2
+  const whiteGlass = pbr(s.phosphor === 'Halophosphate' ? '#eee9da' : '#e7eaee', 0.22, 0.08)
+  const isRing = c.shape === 'circline'
+  const lit = lights ? tubeMaterial(whiteGlass) : null
+  const wall = lit ? lit.material : whiteGlass
+  /** The path the arc takes, as points the tube is swept along. */
+  const path: T.Vector3[] = []
+  let crown = 0
+  if (isRing) {
+    // A ring of `size` diameter, with a gap at the cap. The gap is where the ends come out.
+    const outer = c.size / 2,
+      radius = outer - r,
+      gap = 0.19
+    for (let i = 0; i <= 96; i++) {
+      const a = gap + (i / 96) * (Math.PI * 2 - gap * 2)
+      path.push(new T.Vector3(Math.cos(a) * radius, Math.sin(a) * radius, 0))
+    }
+    crown = outer
+  } else if (s.compact!.startsWith('spiral')) {
+    // A helix: radius grows slightly with each turn, which is how a spiral is actually wound.
+    const turns = 3.6,
+      radius = c.size * 0.3,
+      height = c.size * 0.62
+    for (let i = 0; i <= 150; i++) {
+      const t = i / 150,
+        a = t * Math.PI * 2 * turns
+      const rr = radius * (0.68 + 0.32 * t)
+      path.push(new T.Vector3(Math.cos(a) * rr, height * (0.5 - t), Math.sin(a) * rr))
+    }
+    crown = height / 2
+  } else {
+    // Four limbs in a row, joined at the crown: out along one, back along the next, and so on.
+    const limbs = 4,
+      width = c.size * 0.72,
+      height = c.size * 0.78
+    const xs: number[] = []
+    for (let i = 0; i < limbs; i++) xs.push(-width / 2 + (width * i) / (limbs - 1))
+    for (let i = 0; i < limbs; i++) {
+      const x = xs[i],
+        up = i % 2 === 0
+      // Down the limb, then round the crown to the next one.
+      for (let j = 0; j <= 16; j++) {
+        const t = j / 16
+        path.push(new T.Vector3(x, up ? -height / 2 + height * t : height / 2 - height * t, 0))
+      }
+      if (i < limbs - 1) {
+        const nx = xs[i + 1]
+        for (let j = 1; j <= 10; j++) {
+          const t = j / 10,
+            a = Math.PI * (up ? 1 - t : t)
+          path.push(new T.Vector3((x + nx) / 2 + ((nx - x) / 2) * Math.cos(a), (height / 2) * Math.sin(a), 0))
+        }
+      }
+    }
+    crown = height / 2
+  }
+  const flat = path.map((p) => [p.x, p.y, p.z] as Vec)
+  const outer = curve(g, wall, flat, r, detail ? Math.max(40, path.length) : 24)
+  if (lights) {
+    outer.userData.decor = true
+    lights.push({
+      index: e.slot || 0,
+      lamp: wall,
+      arc: lit!.arc,
+      end: lit!.end,
+      glow: lit!.glow,
+      spectrum: lit!.spectrum,
+    })
+  }
+  // The cap: a plug-in base, a screw base, or the flat two-pin of a circline.
+  const base = s.compact!.startsWith('spiral') ? 'screw' : isRing ? 'gr8' : 'plug'
+  if (base === 'screw') {
+    cyl(g, alu, 0, -crown - 0.019, 0, 0.0135, 0.03)
+    cyl(g, pbr('#1a1c1e', 0.5, 0.2), 0, -crown - 0.041, 0, 0.0128, 0.016)
+    if (detail) ring(g, brass, 0, -crown - 0.032, 0, 0.0129, 0.0012, 'y')
+  } else if (base === 'gr8') {
+    box(g, enamel, 0, -crown * 0.98, 0, 0.052, 0.016, 0.028, 0.003)
+    for (const i of [-1, 1]) cyl(g, steel, i * 0.008, -crown * 0.98 - 0.011, 0, 0.0011, 0.012)
+  } else {
+    box(g, enamel, 0, -crown - 0.012, 0, 0.036, 0.022, 0.03, 0.003)
+    for (const i of [-1, 1]) cyl(g, steel, i * 0.0075, -crown - 0.026, 0, 0.0011, 0.009)
+    if (detail) box(g, pbr('#dcd6c8', 0.7), 0, -crown - 0.012, 0.0155, 0.03, 0.018, 0.002)
+  }
+  if (detail) {
+    const title = `${s.make.toUpperCase()}   ${s.model}`
+    plane(
+      g,
+      text(title, '#292e34', undefined, 11),
+      isRing ? crown * 0.62 : -c.size * 0.3,
+      isRing ? crown * 0.62 : 0,
+      r + 0.00005,
+      0.075,
+      0.007,
+    )
+  }
 }

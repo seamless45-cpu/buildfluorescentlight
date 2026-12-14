@@ -6,7 +6,6 @@
   place-items: center;
   background: #05090d77;
   backdrop-filter: blur(8px);
-  animation: fade 0.18s ease-out;
 }
 .overlay.transparent {
   background: none;
@@ -24,21 +23,10 @@
   flex-direction: column;
   border-radius: 18px;
   overflow: hidden;
-  animation: rise 0.23s cubic-bezier(0.19, 0.67, 0.41, 1);
 }
 .panel {
   width: min(1130px, 93vw);
   height: min(780px, 88dvh);
-}
-@keyframes rise {
-  from {
-    transform: translateY(9px) scale(0.99);
-    opacity: 0;
-  }
-  to {
-    transform: none;
-    opacity: 1;
-  }
 }
 .panel h2 {
   font-size: 21px;

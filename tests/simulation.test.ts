@@ -16,7 +16,7 @@ import {
   type Part,
 } from '../src/game/catalog'
 import { createWorld, detachPart, guideCable, route, templates, type World, type Link } from '../src/game/world'
-import { ballastAt, currentSku, gearFor, profiles, specs, starterFor, tubeFor } from '../src/game/catalog'
+import { ballastAt, compacts, currentSku, gearFor, profiles, specs, starterFor, tubeFor } from '../src/game/catalog'
 import { LampSim, solve, type Run } from '../src/game/power'
 import {
   MAINS_HZ,
@@ -153,10 +153,20 @@ test('Every housing ships without gear and accepts independently fitted compatib
     w.objects.push(f)
     assert.ok(f.parts.every((p) => specs[p.sku].kind === 'hardware'))
     for (let i = 0; i < s.lamps!; i++) {
-      // Gear built for exactly this housing's lamp, so the drive is the design current. Where that
-      // gear is a preheat choke it needs a can as well, and the housing carries both.
-      const gear = gearFor(s.tube!, s.ft!)!
+      /*
+       * Gear built for exactly this housing's lamp, so the drive is the design current. A compact
+       * housing takes a compact ballast and a compact lamp; a linear one takes the gear built for
+       * its tube size. Where that gear is a preheat choke it needs a can as well, and the housing
+       * carries both.
+       */
+      const gear = s.compact
+        ? catalog.find((g) => (g.kind === 'magnetic' || g.kind === 'electronic') && g.compact === s.compact)!.sku
+        : gearFor(s.tube!, s.ft!)!
       put(f, gear)
+      if (s.compact) {
+        put(f, catalog.find((t) => t.kind === 'tube' && t.compact === s.compact)!.sku)
+        continue
+      }
       if (specs[gear].start === 'Preheat') put(f, starterFor(profiles[s.tube!][s.ft!][1])!)
       put(f, tubeFor(s.tube!, s.ft!)!)
     }
@@ -781,4 +791,40 @@ test('Ballast factor spans the real market and every ballast carries one', () =>
   const instant = gear.filter((g) => g.start === 'Instant')
   assert.ok(instant.length > 0)
   for (const g of instant) assert.ok(g.factor! < 1, `${g.sku} instant-start gear is under-driven`)
+})
+
+test('Compact and circline lamps are real lamps, with the right current and a holder of their own', () => {
+  const lamps = catalog.filter((s) => s.kind === 'tube' && s.compact)
+  assert.ok(lamps.length >= 12, `compact lamps in the catalogue (${lamps.length})`)
+  for (const l of lamps) {
+    const c = compacts[l.compact!]
+    assert.ok(c, `${l.sku} has no published figures`)
+    // The lamp's operating current is the one its maker publishes for that lamp.
+    assert.equal(l.current, +c.amps.toFixed(3), `${l.sku} current`)
+    // More power in a folded lamp means more glass, not more current: a 26 W PLC draws more than
+    // an 18 W, but not proportionally.
+    assert.equal(l.watts, c.watts)
+  }
+  // A spiral and a PLC of similar power really are similar current, unlike their wattages.
+  const spiral = lamps.find((l) => l.compact === 'spiral-23')!
+  const plc = lamps.find((l) => l.compact === 'plc-18')!
+  assert.ok(Math.abs(spiral.current! - plc.current!) < 0.05, 'compact currents are in the same band')
+
+  /*
+   * Compact gear is built for one lamp and carries no length in feet. It must not be mistaken for
+   * batten gear: a 4 ft ballast on an 18 W lamp is a real mismatch, and the model has to know it.
+   */
+  const gear = catalog.filter((s) => (s.kind === 'magnetic' || s.kind === 'electronic') && s.compact)
+  assert.ok(gear.length >= 4, `compact ballasts (${gear.length})`)
+  for (const g of gear) {
+    assert.equal(g.tube, undefined, `${g.sku} should not claim a linear gauge`)
+    assert.equal(g.builtFor?.compact, g.compact)
+    assert.equal(g.rated, +compacts[g.compact!].amps.toFixed(3), `${g.sku} rated current`)
+  }
+
+  // The holders are a different class of part from a G13 socket, and the fit rules say so.
+  assert.ok(catalog.some((s) => s.style === 'cfl'), 'compact holders exist')
+  const housing = part('cflrecess')
+  assert.ok(housing.parts.some((p) => specs[p.sku].style === 'cfl'), 'a compact housing ships with one')
+  assert.ok(!housing.parts.some((p) => p.sku === 'socket'), 'and not with batten sockets')
 })
